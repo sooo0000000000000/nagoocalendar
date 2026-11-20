@@ -1,4 +1,4 @@
-const API_VERSION = 8;   // server.py 의 API_VERSION 과 같아야 한다
+const API_VERSION = 9;   // server.py 의 API_VERSION 과 같아야 한다
 const $ = (s) => document.querySelector(s);
 // 환경설정 키: 바뀌면 서버(data/settings.json)에도 저장해서 다른 PC 에서 이어 쓴다
 const SETTING_KEYS = ["hiddenCals", "calColors", "catSettings", "themeMode", "accent", "paper", "hideDone", "doneLast",
@@ -79,15 +79,25 @@ function inkMix(hex) {   // 라이트 모드: 이 비율만큼 원래 색 (나�
   const L = luminance(hex); if (L === null) return "100%";
   return L > 0.75 ? "40%" : L > 0.6 ? "58%" : L > 0.45 ? "80%" : "100%";
 }
-function inkMixDark(hex) {   // 다크 모드
-  const L = luminance(hex); if (L === null) return "100%";
-  return L < 0.04 ? "55%" : L < 0.1 ? "75%" : "100%";
+function inkMixDark(hex) {
+  // 다크 모드: 어두운 바탕과의 명암비가 4.5:1 이 안 되는 색만, 밝은 글씨색(#efe9de)을
+  // 필요한 만큼만 섞어 올린다. 읽히는 색은 100% 그대로
+  const m = /^#?([0-9a-f]{6})$/i.exec(hex || ""); if (!m) return "100%";
+  const n = parseInt(m[1], 16), rgb = [n >> 16, (n >> 8) & 255, n & 255], light = [0xef, 0xe9, 0xde];
+  const lum = (c) => { const f = (v) => { v /= 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; };
+    return 0.2126 * f(c[0]) + 0.7152 * f(c[1]) + 0.0722 * f(c[2]); };
+  const bg = 0.012, need = 4.5;   // 패널 바탕(#1c1c1d 근처)과 일반 글씨 권장 명암비 4.5:1
+  for (let p = 100; p >= 20; p -= 5) {
+    const mix = rgb.map((v, i) => v * p / 100 + light[i] * (100 - p) / 100);
+    if ((lum(mix) + 0.05) / (bg + 0.05) >= need) return `${p}%`;
+  }
+  return "20%";
 }
 function paint(elm, color) {
-  // 글씨색은 사용자가 정한 색을 보정 없이 그대로 쓴다 (연한 색도 일부러 고른 것)
+  // 라이트 모드: 사용자가 정한 색을 보정 없이 그대로 (연한 색도 일부러 고른 것)
   elm.style.setProperty("--c", color);
   elm.style.setProperty("--cmix-l", "100%");
-  elm.style.setProperty("--cmix-d", "100%");
+  elm.style.setProperty("--cmix-d", inkMixDark(color));   // 다크 모드에서 안 읽히는 색만 보정
 }
 
 // 팔레트 (일정 창·범주 추가에서 같이 쓴다)
@@ -1316,6 +1326,48 @@ f.onsubmit = async (e) => {
     if (cat && !categories.some((c) => c.color === cat.color)) loadCalendars();
   } catch (err) { $("#form-err").textContent = err.message; }
   finally { $("#save").disabled = false; }
+};
+
+// ---------- 행사 개요로 일정 추가 (제미나이) ----------
+const af = $("#ai-form");
+$("#ai-add").onclick = () => {
+  af.reset(); $("#ai-err").textContent = "";
+  const sel = af.cal; sel.innerHTML = "";
+  const def = store.get("defaultCal", null) || store.get("lastCal", null);
+  for (const [src, label] of [["naver", "네이버"], ["google", "구글"]]) {
+    const cals = calendars.filter((c) => c.source === src && c.writable);
+    if (!cals.length) continue;
+    const og = document.createElement("optgroup"); og.label = label;
+    for (const c of cals) { const o = el("option", null, c.name); o.value = src + "\u0000" + c.id; if (o.value === def) o.selected = true; og.append(o); }
+    sel.append(og);
+  }
+  $("#ai-dlg").showModal(); af.text.focus();
+};
+$("#ai-cancel").onclick = () => $("#ai-dlg").close();
+$("#ai-x").onclick = () => $("#ai-dlg").close();
+closableDialog($("#ai-dlg"), () => !!af.text.value.trim() && !af.classList.contains("busy"));
+af.text.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); af.requestSubmit(); } });
+af.onsubmit = async (e) => {
+  e.preventDefault();
+  const text = af.text.value.trim();
+  if (!text) return;
+  const [source, calendarId] = af.cal.value.split("\u0000");
+  const go = $("#ai-go");
+  go.disabled = true; go.textContent = "읽는 중"; af.classList.add("busy"); $("#ai-err").textContent = "";
+  try {
+    const r = await api("/api/ai/event", { method: "POST", body: JSON.stringify({ text, source, calendarId }) });
+    store.set("lastCal", af.cal.value);
+    $("#ai-dlg").close();
+    const d = parseYmd(r.parsed.date);
+    view = new Date(d.getFullYear(), d.getMonth(), 1); selected = r.parsed.date;
+    invalidateMonths(); monthCache.delete(rangeOf(view));
+    await loadEvents();
+    const ev = events.find((x) => x.id === r.id) || events.find((x) => x.title === r.parsed.title && (x.start || "").startsWith(r.parsed.date));
+    toast(r.parsed.via === "gemini" ? "등록했어요. 필요한 부분만 고치세요" : "제미나이 대신 기본 해석기로 읽어 등록했어요. 확인해 주세요");
+    if (ev) openEdit(ev);
+  } catch (err) {
+    $("#ai-err").textContent = err.message;
+  } finally { go.disabled = false; go.textContent = "등록"; af.classList.remove("busy"); }
 };
 
 // ---------- 검색 ----------

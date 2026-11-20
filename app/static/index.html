@@ -46,6 +46,7 @@
   <symbol id="i-clip" viewBox="0 0 24 24"><path d="m21.4 11.1-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/></symbol>
   <symbol id="i-expand" viewBox="0 0 24 24"><path d="m7 15 5 5 5-5"/><path d="m7 9 5-5 5 5"/></symbol>
   <symbol id="i-collapse" viewBox="0 0 24 24"><path d="m7 20 5-5 5 5"/><path d="m7 4 5 5 5-5"/></symbol>
+  <symbol id="i-paste" viewBox="0 0 24 24"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><path d="M8 11h8M8 15h5"/></symbol>
   <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></symbol>
 </svg>
 
@@ -80,6 +81,7 @@
       <span class="sync" id="sync"></span>
       <button class="icon-btn" id="resync" aria-label="네이버 다시 불러오기" title="네이버 다시 불러오기"><svg class="ic"><use href="#i-refresh"/></svg></button>
       <button class="icon-btn" id="open-search" aria-label="일정 검색" title="일정 검색"><svg class="ic"><use href="#i-search"/></svg></button>
+      <button class="btn ghost" id="ai-add" title="행사 개요를 붙여넣으면 AI가 읽어 일정 추가"><svg class="ic"><use href="#i-paste"/></svg>AI로 추가</button>
       <button class="btn primary" id="add"><svg class="ic"><use href="#i-plus"/></svg>일정 추가</button>
     </div>
   </header>
@@ -265,6 +267,24 @@
       <a class="text-link" id="open-origin" target="_blank" rel="noopener" hidden>구글 캘린더에서 열기</a>
       <button type="button" class="btn ghost" id="cancel">닫기</button>
       <button type="submit" class="btn primary" id="save">저장</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="ai-dlg" class="ai-dlg">
+  <form id="ai-form" method="dialog">
+    <div class="dlg-head">
+      <span class="dlg-kicker">AI로 일정 추가</span>
+      <button type="button" class="icon-btn" id="ai-x" aria-label="닫기"><svg class="ic"><use href="#i-x"/></svg></button>
+    </div>
+    <textarea name="text" rows="6" required placeholder="■ (내포) (AI정보화담당관) 충청남도 공공AX 챌린지 행사 시상 / 11.27.(금) 15:30~16:00 / 충남도서관 대강당"></textarea>
+    <label class="field"><span>등록할 캘린더</span><select name="cal" required></select></label>
+    <p class="field-static">제목·날짜·시간·장소를 읽어 바로 등록하고, 붙여넣은 원문은 메모에 넣어요. 등록 뒤 열리는 창에서 고치면 됩니다</p>
+    <p class="err" id="ai-err"></p>
+    <div class="dlg-actions">
+      <span class="hint-inline">Ctrl+Enter 로 등록</span>
+      <button type="button" class="btn ghost" id="ai-cancel">취소</button>
+      <button type="submit" class="btn primary" id="ai-go">등록</button>
     </div>
   </form>
 </dialog>
