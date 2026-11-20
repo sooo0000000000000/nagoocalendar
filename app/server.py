@@ -87,7 +87,7 @@ def index():
     return FileResponse(ROOT / "app" / "static" / "index.html")
 
 
-API_VERSION = 8  # 화면(app.js)과 맞춰 올린다. 다르면 화면이 '서버를 다시 시작하세요'를 띄운다
+API_VERSION = 9  # 화면(app.js)과 맞춰 올린다. 다르면 화면이 '서버를 다시 시작하세요'를 띄운다
 
 
 @app.get("/api/status")
@@ -300,17 +300,17 @@ def create(req: EventReq):
 
     def go():
         if req.source == "naver" and naver:
-            naver.create(req.calendarId, title, start, end, req.allDay, req.location or "", alarms_of(req),
+            return "naver|" + naver.create(req.calendarId, title, start, end, req.allDay, req.location or "", alarms_of(req),
                          req.memo or "", req.category.model_dump() if req.category else None, rrule_of(req, start))
         elif req.source == "google":
             if req.addAttachments:
                 raise ValueError("구글 일정에는 파일 첨부를 지원하지 않습니다.")
-            google.create(req.calendarId, title, start, end, req.allDay, req.location or "", alarms_of(req),
+            return f"google|{req.calendarId}|" + google.create(req.calendarId, title, start, end, req.allDay, req.location or "", alarms_of(req),
                           req.memo or "", rrule_of(req, start))
         else:
             raise ValueError("캘린더를 선택하세요.")
-    run(go)
-    return {"ok": True}
+    new_id = run(go)
+    return {"ok": True, "id": new_id}
 
 
 @app.patch("/api/events")
@@ -502,3 +502,25 @@ def put_settings(body: dict):
 def shutdown():
     threading.Timer(0.3, lambda: os._exit(0)).start()
     return {"ok": True}
+
+
+# ---------- 행사 개요 → 일정 (제미나이) ----------
+class AiReq(BaseModel):
+    text: str
+    source: str
+    calendarId: str
+
+
+@app.post("/api/ai/event")
+def ai_event(req: AiReq):
+    """행사 개요를 읽어 일정으로 바로 등록한다. 원문은 메모에 넣는다. 등록한 일정 id 를 돌려준다."""
+    text = req.text.strip()
+    if not text:
+        raise HTTPException(400, "행사 개요를 입력하세요.")
+    from .ai_parse import parse
+    info = run(lambda: parse(text, datetime.now(KST).date()))
+    ev = EventReq(source=req.source, calendarId=req.calendarId, title=info["title"], date=info["date"],
+                  endDate=info["endDate"], allDay=info["allDay"], startTime=info["startTime"] or None,
+                  endTime=info["endTime"] or None, location=info["location"], memo=text, alarms=[0])
+    made = create(ev)
+    return {"ok": True, "id": made["id"], "parsed": info}
