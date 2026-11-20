@@ -6,3 +6,5 @@ tools/write_test_state.json
 __pycache__/
 # 개인 USB 보관용 복제본 (비밀번호·토큰·일정 데이터 포함)
 gitignore에 제외/
+# 옵시디언 할 일 목록 (개인 메모·설정)
+obsidian data/
