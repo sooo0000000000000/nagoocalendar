@@ -1,8 +1,8 @@
-const API_VERSION = 9;   // server.py 의 API_VERSION 과 같아야 한다
+const API_VERSION = 15;   // server.py 의 API_VERSION 과 같아야 한다
 const $ = (s) => document.querySelector(s);
 // 환경설정 키: 바뀌면 서버(data/settings.json)에도 저장해서 다른 PC 에서 이어 쓴다
 const SETTING_KEYS = ["hiddenCals", "calColors", "catSettings", "themeMode", "accent", "paper", "hideDone", "doneLast",
-  "notifyNaver", "notifyGoogle", "fullWeeks", "searchCals", "lastCal", "spanMulti", "defaultCal", "dayWidth"];
+  "notifyNaver", "notifyGoogle", "fullWeeks", "searchCals", "lastCal", "spanMulti", "defaultCal", "dayWidth", "kanban", "appView", "fontPreset", "fontCss", "fontName", "userFonts"];
 let saveTimer = null;
 function saveSettingsNow() {
   clearTimeout(saveTimer); saveTimer = null;
@@ -1531,6 +1531,7 @@ $("#day-add").onclick = () => openAdd(selected);
 // 키보드: 달력에서 ←/→ 이전·다음 달, T 오늘, N 새 일정 (입력 칸·창이 열려 있지 않을 때)
 document.addEventListener("keydown", (e) => {
   if (e.ctrlKey || e.metaKey || e.altKey || document.querySelector("dialog[open]")) return;
+  if (document.body.dataset.view === "kanban") return;   // 할 일 화면에서는 캘린더 단축키를 쓰지 않는다
   if (e.target.closest("input, textarea, select, [contenteditable]")) return;
   if (e.key === "ArrowLeft") $("#prev").click();
   else if (e.key === "ArrowRight") $("#next").click();
@@ -1607,3 +1608,131 @@ saveSettingsSoon();   // 이 PC 의 현재 설정을 서버에도 한 번 남긴
   setInterval(checkNotify, 30 * 1000);
   checkNotify();
 })();
+
+
+// ---------- 휴지통 (캘린더·할 일) ----------
+let trashKind = "calendar";
+async function openTrash(kind) {
+  trashKind = kind || trashKind;
+  if (!$("#trash-dlg").open) $("#trash-dlg").showModal();
+  for (const b of document.querySelectorAll("#trash-tabs button")) b.setAttribute("aria-checked", String(b.dataset.kind === trashKind));
+  const ul = $("#trash-list"); ul.innerHTML = '<li class="trash-empty">불러오는 중</li>';
+  let data;
+  try { data = await api("/api/trash"); } catch (e) { ul.innerHTML = ""; ul.append(el("li", "trash-empty", "불러오지 못했어요: " + e.message)); return; }
+  const items = data[trashKind] || [];
+  ul.innerHTML = "";
+  if (!items.length) { ul.append(el("li", "trash-empty", "비어 있어요")); return; }
+  for (const it of items) {
+    const li = el("li", "trash-item");
+    const left = Math.max(0, data.keepDays - Math.floor((Date.now() - new Date(it.deletedAt)) / 86400000));
+    const info = el("div", "trash-info");
+    info.append(el("div", "trash-title", it.title));
+    const meta = trashKind === "calendar"
+      ? `${it.source === "naver" ? "네이버" : "구글"} · ${it.when || ""}`
+      : `${it.folder.replace(/^[^\p{L}\p{N}]*\s*\d+\s*[.)]\s*/u, "")}`;
+    info.append(el("div", "trash-meta", `${meta} · ${it.deletedAt.replace("T", " ")} 삭제 · ${left}일 뒤 비워짐`));
+    if (it.preview) info.append(el("div", "trash-preview", it.preview));
+    const restore = el("button", "btn ghost small", "되살리기"); restore.type = "button";
+    restore.onclick = async () => {
+      restore.disabled = true;
+      try {
+        if (trashKind === "calendar") { await api("/api/events/restore", { method: "POST", body: JSON.stringify({ token: it.token }) }); invalidateMonths(); loadEvents(); }
+        else { await api("/api/kanban/restore", { method: "POST", body: JSON.stringify({ token: it.token }) }); if (typeof KB !== "undefined" && KB.reload) KB.reload(); }
+        toast(`'${it.title}'을(를) 되살렸어요`); openTrash();
+      } catch (e) { toast("되살리지 못했어요: " + e.message); restore.disabled = false; }
+    };
+    const forget = el("button", "text-btn trash-forget", "영구 삭제"); forget.type = "button";
+    forget.onclick = async () => {
+      if (!confirm(`'${it.title}'을(를) 휴지통에서 영구 삭제할까요? 되돌릴 수 없어요`)) return;
+      await api(`/api/trash?kind=${trashKind}&token=${encodeURIComponent(it.token)}`, { method: "DELETE" }); openTrash();
+    };
+    const acts = el("div", "trash-acts"); acts.append(restore, forget);
+    li.append(info, acts); ul.append(li);
+  }
+}
+for (const b of document.querySelectorAll("#trash-tabs button")) b.onclick = () => openTrash(b.dataset.kind);
+$("#trash-x").onclick = () => $("#trash-dlg").close();
+closableDialog($("#trash-dlg"));
+$("#open-trash").onclick = () => { setSide(false); openTrash(document.body.dataset.view === "kanban" ? "kanban" : "calendar"); };
+
+
+// ---------- 글꼴 (웹폰트 @font-face 코드를 붙여넣어 대시보드 전체 글꼴 바꾸기) ----------
+const FONT_PRESETS = {
+  default: { css: "", name: "" },
+  joseon: {
+    name: "JoseonGulim",
+    css: "@font-face {\n    font-family: 'JoseonGulim';\n    src: url('https://cdn.jsdelivr.net/gh/projectnoonnu/noonfonts_20-04@1.0/ChosunGu.woff') format('woff');\n    font-weight: normal;\n    font-display: swap;\n}",
+  },
+};
+const fontNameFromCss = (css) => (css.match(/font-family\s*:\s*['"]?([^'";]+)['"]?/i) || [])[1]?.trim() || "";
+function applyFont(css, name) {
+  let st = document.getElementById("user-font");
+  if (!st) { st = document.createElement("style"); st.id = "user-font"; document.head.append(st); }
+  st.textContent = css || "";
+  const root = document.documentElement;
+  if (name) root.style.setProperty("--font-ui", `"${name.replace(/"/g, "")}"`); else root.style.removeProperty("--font-ui");
+  document.querySelectorAll(".CodeMirror").forEach((x) => x.CodeMirror?.refresh());
+}
+// 내 글꼴: 직접 넣은 글꼴은 { label: 목록 이름, family: 실제 글꼴 이름, css } 로 남겨 두고 언제든 다시 고른다
+// (목록 이름을 따로 붙여도 적용은 코드 속 font-family 로 해야 글꼴이 바뀐다)
+const userFonts = () => store.get("userFonts", []);
+(() => {   // 예전 '직접 넣기' 설정 → 내 글꼴로 옮기기
+  if (store.get("fontPreset", "default") !== "custom" || !store.get("fontCss", "")) return;
+  const css = store.get("fontCss", ""), family = fontNameFromCss(css) || store.get("fontName", "");
+  const label = store.get("fontName", "") || family;
+  if (!family) return;
+  store.set("userFonts", [...userFonts().filter((f) => f.label !== label), { label, family, css }]);
+  store.set("fontPreset", "user:" + label); store.set("fontName", family);
+  applyFont(css, family);
+})();
+function fillFontSelect() {
+  const s = $("#font-preset"); s.innerHTML = "";
+  s.append(new Option("기본 (Pretendard)", "default"), new Option("조선굴림", "joseon"));
+  const mine = userFonts();
+  if (mine.length) {
+    const g = document.createElement("optgroup"); g.label = "내 글꼴";
+    for (const f of mine) g.append(new Option(f.label, "user:" + f.label));
+    s.append(g);
+  }
+  s.append(new Option("+ 새 글꼴 넣기", "custom"));
+}
+function syncFontUi() {
+  fillFontSelect();
+  let preset = store.get("fontPreset", "default");
+  if (preset.startsWith("user:") && !userFonts().some((f) => "user:" + f.label === preset)) preset = "default";
+  $("#font-preset").value = preset;
+  $("#font-custom").hidden = preset !== "custom";
+  $("#font-del").hidden = !preset.startsWith("user:");
+}
+$("#font-preset").onchange = () => {
+  const v = $("#font-preset").value;
+  if (v === "custom") {
+    $("#font-custom").hidden = false; $("#font-del").hidden = true;
+    $("#font-css").value = ""; $("#font-name").value = ""; $("#font-name").placeholder = ""; $("#font-css").focus();
+    return;
+  }
+  store.set("fontPreset", v);
+  const f = v.startsWith("user:") ? userFonts().find((x) => "user:" + x.label === v) : null;
+  const p = f ? { css: f.css, name: f.family } : FONT_PRESETS[v] || FONT_PRESETS.default;
+  store.set("fontCss", p.css); store.set("fontName", p.name);
+  applyFont(p.css, p.name); syncFontUi();
+};
+$("#font-css").addEventListener("input", () => { $("#font-name").placeholder = fontNameFromCss($("#font-css").value); });
+$("#font-apply").onclick = () => {
+  const css = $("#font-css").value.trim(), typed = $("#font-name").value.trim();
+  const family = fontNameFromCss(css) || typed;   // 코드가 없으면 설치된 글꼴 이름으로
+  if (!family) { toast("@font-face 코드를 붙여 넣거나, 설치된 글꼴 이름을 써 주세요"); return; }
+  const label = typed || family;
+  store.set("userFonts", [...userFonts().filter((f) => f.label !== label), { label, family, css }]);
+  store.set("fontPreset", "user:" + label); store.set("fontCss", css); store.set("fontName", family);
+  applyFont(css, family); syncFontUi();
+  toast(`'${label}' 글꼴을 내 글꼴에 넣고 적용했어요`);
+};
+$("#font-del").onclick = () => {
+  const v = store.get("fontPreset", "default"), label = v.replace(/^user:/, "");
+  if (!confirm(`'${label}' 글꼴을 내 글꼴 목록에서 지울까요? 기본 글꼴로 돌아가요`)) return;
+  store.set("userFonts", userFonts().filter((f) => f.label !== label));
+  store.set("fontPreset", "default"); store.set("fontCss", ""); store.set("fontName", "");
+  applyFont("", ""); syncFontUi();
+};
+syncFontUi();

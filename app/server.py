@@ -87,7 +87,7 @@ def index():
     return FileResponse(ROOT / "app" / "static" / "index.html")
 
 
-API_VERSION = 9  # 화면(app.js)과 맞춰 올린다. 다르면 화면이 '서버를 다시 시작하세요'를 띄운다
+API_VERSION = 15  # 화면(app.js)과 맞춰 올린다. 다르면 화면이 '서버를 다시 시작하세요'를 띄운다
 
 
 @app.get("/api/status")
@@ -377,7 +377,7 @@ def move_event(source, rest, tsrc, tcal, req: "EventReq"):
         backup = naver.delete(rest, "all") if source == "naver" else google.delete(rest, "all")
     token = f"{datetime.now(KST):%Y%m%d-%H%M%S}-{uuid.uuid4().hex[:8]}"
     TRASH.mkdir(parents=True, exist_ok=True)
-    (TRASH / f"{token}.json").write_text(json.dumps({"source": source, **backup}, ensure_ascii=False), encoding="utf-8")
+    (TRASH / f"{token}.json").write_text(json.dumps({"source": source, "why": "move", **backup}, ensure_ascii=False), encoding="utf-8")
     return token
 
 
@@ -451,7 +451,7 @@ def delete_event(id: str, scope: str = "this"):
     backup = run(go)
     token = f"{datetime.now(KST):%Y%m%d-%H%M%S}-{uuid.uuid4().hex[:8]}"
     TRASH.mkdir(parents=True, exist_ok=True)
-    (TRASH / f"{token}.json").write_text(json.dumps({"source": source, **backup}, ensure_ascii=False), encoding="utf-8")
+    (TRASH / f"{token}.json").write_text(json.dumps({"source": source, "why": "delete", **backup}, ensure_ascii=False), encoding="utf-8")
     return {"ok": True, "token": token}
 
 
@@ -524,3 +524,201 @@ def ai_event(req: AiReq):
                   endTime=info["endTime"] or None, location=info["location"], memo=text, alarms=[0])
     made = create(ev)
     return {"ok": True, "id": made["id"], "parsed": info}
+
+
+# ---------- 할 일 칸반 (옵시디언 폴더) ----------
+from .kanban import Kanban  # noqa: E402
+
+kanban = Kanban(ROOT / "data", ROOT / "obsidian data" / "할 일 목록")
+
+
+@app.get("/api/kanban")
+def kanban_board():
+    return run(kanban.board)
+
+
+@app.get("/api/kanban/card")
+def kanban_card(id: str):
+    return run(lambda: kanban.get(id))
+
+
+class KCreate(BaseModel):
+    folder: str = ""
+    title: str
+    templateKeys: list[str] | None = None
+    props: dict | None = None
+    content: str = ""
+
+
+@app.post("/api/kanban/card")
+def kanban_create(req: KCreate):
+    return {"id": run(lambda: kanban.create(req.folder, req.title, req.templateKeys, req.props, req.content))}
+
+
+class KUpdate(BaseModel):
+    title: str | None = None
+    content: str | None = None
+    props: dict | None = None
+
+
+@app.patch("/api/kanban/card")
+def kanban_update(id: str, req: KUpdate):
+    new_id, token = run(lambda: kanban.update(id, req.title, req.content, req.props))
+    return {"id": new_id, "token": token}
+
+
+@app.delete("/api/kanban/card")
+def kanban_delete(id: str):
+    return {"token": run(lambda: kanban.delete(id))}
+
+
+class KMove(BaseModel):
+    id: str
+    folder: str
+    index: int | None = None
+
+
+@app.post("/api/kanban/move")
+def kanban_move(req: KMove):
+    return {"id": run(lambda: kanban.move(req.id, req.folder, req.index))}
+
+
+class KOrder(BaseModel):
+    folder: str
+    ids: list[str]
+
+
+@app.post("/api/kanban/order")
+def kanban_order(req: KOrder):
+    run(lambda: kanban.set_order(req.folder, req.ids))
+    return {"ok": True}
+
+
+class KToken(BaseModel):
+    token: str
+
+
+@app.post("/api/kanban/restore")
+def kanban_restore(req: KToken):
+    return {"ok": True, "id": run(lambda: kanban.restore(req.token))}
+
+
+class KPropOrder(BaseModel):
+    keys: list[str]
+
+
+@app.put("/api/kanban/proporder")
+def kanban_prop_order(req: KPropOrder):
+    run(lambda: kanban.set_prop_order(req.keys))
+    return {"ok": True}
+
+
+class KSchema(BaseModel):
+    key: str
+    type: str | None = None
+    options: list[str] | None = None
+    colors: dict | None = None
+
+
+@app.put("/api/kanban/schema")
+def kanban_schema(req: KSchema):
+    return {"schema": run(lambda: kanban.set_schema(req.key, req.type, req.options, req.colors))}
+
+
+@app.get("/api/kanban/pages")
+def kanban_pages():
+    return {"vault": str(kanban.vault), "pages": run(kanban.pages)}
+
+
+class KVault(BaseModel):
+    vault: str
+
+
+@app.put("/api/kanban/vault")
+def kanban_vault(req: KVault):
+    run(lambda: kanban.set_vault(req.vault))
+    return {"ok": True, "vault": str(kanban.vault)}
+
+
+class KRoot(BaseModel):
+    root: str
+
+
+@app.put("/api/kanban/root")
+def kanban_root(req: KRoot):
+    run(lambda: kanban.set_root(req.root))
+    return {"ok": True}
+
+
+class KColumn(BaseModel):
+    name: str
+
+
+@app.post("/api/kanban/column")
+def kanban_column(req: KColumn):
+    return {"name": run(lambda: kanban.add_column(req.name))}
+
+
+# ---------- 휴지통 (캘린더·할 일) + 30일 지난 백업 정리 ----------
+def _cal_trash_item(path):
+    b = json.loads(path.read_text(encoding="utf-8"))
+    if b.get("why") == "move" or b.get("mode") == "none":
+        return None
+    title, when = "(제목 없음)", ""
+    if b.get("source") == "naver":
+        raw = re.sub(r"\r?\n[ \t]", "", b.get("raw", ""))
+        m = re.search(r"^SUMMARY:(.*)$", raw, re.M); title = (m.group(1).strip() if m else title).replace("\\,", ",").replace("\\;", ";")
+        m = re.search(r"^DTSTART[^:]*:(\d{8})(?:T(\d{4}))?", raw, re.M)
+        if m:
+            when = f"{m.group(1)[:4]}-{m.group(1)[4:6]}-{m.group(1)[6:]}" + (f" {m.group(2)[:2]}:{m.group(2)[2:]}" if m.group(2) else "")
+        if b.get("mode") == "replace":
+            title += " (반복 중 한 날짜)"
+    else:
+        ev = b.get("event", {})
+        title = ev.get("summary", title)
+        st = ev.get("start", {}); when = (st.get("dateTime") or st.get("date") or "")[:16].replace("T", " ")
+    return {"token": path.stem, "source": b.get("source"), "title": title, "when": when,
+            "deletedAt": datetime.fromtimestamp(path.stat().st_mtime).isoformat(timespec="minutes")}
+
+
+@app.get("/api/trash")
+def trash_list():
+    cal = []
+    if TRASH.is_dir():
+        for p in sorted(TRASH.glob("*.json"), reverse=True):
+            try:
+                it = _cal_trash_item(p)
+                if it:
+                    cal.append(it)
+            except Exception:
+                continue
+    return {"calendar": cal, "kanban": kanban.trash_list(), "keepDays": 30}
+
+
+@app.delete("/api/trash")
+def trash_forget(kind: str, token: str):
+    if not re.fullmatch(r"[0-9a-f\-]+", token):
+        raise HTTPException(400, "잘못된 휴지통 항목입니다.")
+    if kind == "calendar":
+        (TRASH / f"{token}.json").unlink(missing_ok=True)
+    else:
+        run(lambda: kanban.trash_forget(token))
+    return {"ok": True}
+
+
+def purge_loop():
+    """하루에 한 번: 30일 지난 백업·휴지통 항목 지우기."""
+    while True:
+        try:
+            limit = time.time() - 30 * 86400
+            if TRASH.is_dir():
+                for p in TRASH.iterdir():
+                    if p.is_file() and p.stat().st_mtime < limit:
+                        p.unlink(missing_ok=True)
+            kanban.purge(30)
+        except Exception:
+            pass
+        time.sleep(24 * 3600)
+
+
+threading.Thread(target=purge_loop, daemon=True).start()
