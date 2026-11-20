@@ -4,3 +4,5 @@ data/
 tools/probe_output.txt
 tools/write_test_state.json
 __pycache__/
+# 개인 USB 보관용 복제본 (비밀번호·토큰·일정 데이터 포함)
+gitignore에 제외/
