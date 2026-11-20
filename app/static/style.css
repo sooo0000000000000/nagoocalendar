@@ -65,7 +65,7 @@ html, body { margin: 0; height: 100%; }
 body {
   background: var(--page);
   color: var(--text);
-  font: 400 14px/20px Pretendard, system-ui, sans-serif;
+  font: 400 14px/20px var(--font-ui, Pretendard), Pretendard, system-ui, sans-serif;
   font-variant-numeric: tabular-nums;
   -webkit-font-smoothing: antialiased;
 }
@@ -284,7 +284,7 @@ form { padding: 20px 24px 24px; display: flex; flex-direction: column; gap: 16px
 .dlg-head { display: flex; justify-content: space-between; align-items: center; margin-right: -8px; }
 .dlg-head h2 { margin: 0; font-size: 18px; font-weight: 500; }
 .title-input {
-  font: 400 20px/28px Pretendard, system-ui, sans-serif; color: var(--text); background: none; border: 0;
+  font: 400 20px/28px var(--font-ui, Pretendard), Pretendard, system-ui, sans-serif; color: var(--text); background: none; border: 0;
   border-bottom: 1px solid var(--line-strong); padding: 4px 0 8px; border-radius: 0;
 }
 .title-input:focus { outline: none; border-bottom-color: var(--accent); }
