@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>일정 알림</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.min.css">
+<script>
+  try {
+    const get = (k, d) => { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); };
+    const root = document.documentElement, mode = get("themeMode", "system");
+    if (mode !== "system") root.dataset.theme = mode;
+    root.style.setProperty("--accent", get("accent", "#6b8fbf"));
+    const bg = get("paper", null);
+    if (bg) { root.style.setProperty("--page-light", bg.light); root.style.setProperty("--page-dark", bg.dark); }
+  } catch {}
+</script>
+<link rel="stylesheet" href="/static/style.css">
+<style>
+  body { padding: 16px; display: flex; flex-direction: column; gap: 12px; height: auto; min-height: 100%; }
+  h1 { margin: 0; font-size: 13px; font-weight: 400; color: var(--muted); }
+  .card {
+    background: var(--card); border-radius: 12px; padding: 14px 16px; box-shadow: inset 0 0 0 1px var(--line);
+    border-left: 3px solid var(--c); display: flex; flex-direction: column; gap: 4px;
+  }
+  .title { font-size: 16px; line-height: 22px; font-weight: 500; color: var(--c); word-break: keep-all; overflow-wrap: anywhere; }
+  .meta { font-size: 13px; color: var(--text-2); }
+  .when { font-size: 12px; color: var(--muted); }
+  .row { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
+  .btn.small { height: 32px; padding: 0 12px; font-size: 13px; }
+  .empty { color: var(--muted); font-size: 13px; }
+</style>
+</head>
+<body>
+<h1>일정 알림</h1>
+<div id="list"></div>
+<script>
+  // 대시보드가 localStorage 'alarmQueue' 에 넣은 알림을 보여 준다. '10분 뒤 다시 알림'은 'snoozes' 에 넣는다.
+  const get = (k, d) => { try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch { return d; } };
+  const set = (k, v) => localStorage.setItem(k, JSON.stringify(v));
+  function render() {
+    const list = document.getElementById("list"); list.innerHTML = "";
+    const q = get("alarmQueue", []);
+    document.title = q.length ? `알림 ${q.length}개 · ${q[q.length - 1].title}` : "일정 알림";
+    if (!q.length) { window.close(); list.innerHTML = '<p class="empty">새 알림이 없습니다</p>'; return; }
+    for (const a of [...q].reverse()) {
+      const card = document.createElement("div"); card.className = "card";
+      card.style.setProperty("--c", a.color || "var(--accent)");
+      const t = document.createElement("div"); t.className = "title"; t.textContent = a.title;
+      const m = document.createElement("div"); m.className = "meta";
+      m.textContent = `${a.date.slice(5).replace("-", "/")} ${a.allDay ? "종일" : a.time + " 시작"} · ${a.calendar}`;
+      const w = document.createElement("div"); w.className = "when"; w.textContent = a.when ? `알림: ${a.when}` : "다시 알림";
+      const row = document.createElement("div"); row.className = "row";
+      const snooze = document.createElement("button"); snooze.className = "btn ghost small"; snooze.textContent = "10분 뒤 다시 알림";
+      const ok = document.createElement("button"); ok.className = "btn primary small"; ok.textContent = "확인";
+      snooze.onclick = () => {
+        set("snoozes", [...get("snoozes", []), { ...a, key: `${a.key}|z${Date.now()}`, at: Date.now() + 10 * 60000, when: "" }]);
+        remove(a.key);
+      };
+      ok.onclick = () => remove(a.key);
+      row.append(snooze, ok);
+      card.append(t, m, w, row);
+      list.append(card);
+    }
+    list.querySelector(".btn.primary")?.focus();
+  }
+  function remove(key) { set("alarmQueue", get("alarmQueue", []).filter((x) => x.key !== key)); render(); }
+  addEventListener("storage", (e) => { if (e.key === "alarmQueue") render(); });
+  addEventListener("keydown", (e) => { if (e.key === "Escape") { set("alarmQueue", []); window.close(); } });
+  render();
+  // 짧은 알림음 (브라우저가 막으면 조용히 넘어간다)
+  try {
+    const ctx = new AudioContext(), o = ctx.createOscillator(), g = ctx.createGain();
+    o.frequency.value = 880; g.gain.setValueAtTime(0.0001, ctx.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.15, ctx.currentTime + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.6);
+    o.connect(g).connect(ctx.destination); o.start(); o.stop(ctx.currentTime + 0.6);
+  } catch {}
+</script>
+</body>
+</html>

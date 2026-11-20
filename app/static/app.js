@@ -1,0 +1,1557 @@
+const API_VERSION = 8;   // server.py 의 API_VERSION 과 같아야 한다
+const $ = (s) => document.querySelector(s);
+// 환경설정 키: 바뀌면 서버(data/settings.json)에도 저장해서 다른 PC 에서 이어 쓴다
+const SETTING_KEYS = ["hiddenCals", "calColors", "catSettings", "themeMode", "accent", "paper", "hideDone", "doneLast",
+  "notifyNaver", "notifyGoogle", "fullWeeks", "searchCals", "lastCal", "spanMulti", "defaultCal", "dayWidth"];
+let saveTimer = null;
+function saveSettingsNow() {
+  clearTimeout(saveTimer); saveTimer = null;
+  const body = {};
+  for (const k of SETTING_KEYS) { const v = store.get(k, undefined); if (v !== undefined) body[k] = v; }
+  fetch("/api/settings", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), keepalive: true }).catch(() => {});
+}
+function saveSettingsSoon() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(saveSettingsNow, 600);
+}
+// 새로고침·닫기 직전에 남은 저장을 바로 보낸다 (바꾼 직후 닫아도 잃지 않게)
+addEventListener("pagehide", () => { if (saveTimer) saveSettingsNow(); });
+const store = {
+  get(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch { return d; } },
+  set(k, v) {
+    try { localStorage.setItem(k, JSON.stringify(v)); } catch {}
+    if (SETTING_KEYS.includes(k)) saveSettingsSoon();
+  },
+};
+
+const pad = (n) => String(n).padStart(2, "0");
+const ymd = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const parseYmd = (s) => { const [y, m, d] = s.split("-").map(Number); return new Date(y, m - 1, d); };
+const addDays = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
+const hm = (d) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+const md = (d) => `${d.getMonth() + 1}/${d.getDate()}`;
+const svg = (id) => `<svg class="ic"><use href="#${id}"/></svg>`;
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
+
+let view = new Date(); view.setDate(1);
+let selected = ymd(new Date());
+let events = [];
+let byDay = new Map();
+let calendars = [];
+let categories = [];                              // 네이버 범주 (색 번호)
+let holidays = new Map();
+let hidden = new Set(store.get("hiddenCals", []));
+let calColors = store.get("calColors", {});       // 'source|calendarId' -> '#hex'
+let catSettings = store.get("catSettings", {});   // '22' -> {name, color}
+
+const calKey = (ev) => ev.source + "|" + ev.calendarId;
+
+// 네이버 범주 팔레트: 네이버 캘린더의 5×7 팔레트와 같은 순서·색 (색 번호 1~35 = 왼쪽 위부터 가로로)
+const NAVER_PALETTE = [
+  "#b93b4f", "#e4617a", "#fe90a9", "#fdd6de", "#ffecf1",
+  "#af5131", "#e0744e", "#fa9a7a", "#fedac9", "#ffefe1",
+  "#a7741c", "#daa12b", "#f5d064", "#f9eeac", "#fcf8cf",
+  "#167364", "#26aa85", "#69d4a5", "#cdf4d4", "#ebfae3",
+  "#343fa6", "#4058b5", "#7fa9fd", "#cce2ff", "#e8f4ff",
+  "#6024b0", "#8d4de2", "#ba8ef4", "#e3d1fa", "#f8eaff",
+  "#5e6068", "#777d85", "#a8aeb2", "#d9dbdb", "#efefef"];
+const catColor = (n) => catSettings[n]?.color || NAVER_PALETTE[Number(n) - 1] || "#9aa0a6";
+const catName = (n) => catSettings[n]?.name || "이름 없는 범주";
+// 네이버 캘린더에 정해 둔 범주 이름 (처음 한 번만 채운다. 이후엔 사이드바에서 바꾼 값을 쓴다)
+if (!store.get("catSeedV1", false)) {
+  const names = { 7: "범주7", 12: "범주5", 16: "마감(구)", 17: "마감", 19: "범주6", 21: "참석(구)", 22: "참석",
+    24: "범주9", 29: "범주10", 31: "범주4", 34: "타업무" };
+  for (const [n, name] of Object.entries(names)) {
+    const cur = catSettings[n] || {};
+    catSettings[n] = { name: cur.name || name, added: true };   // 색은 네이버 팔레트를 그대로 쓴다
+  }
+  for (const v of Object.values(catSettings)) delete v.color;
+  store.set("catSettings", catSettings); store.set("catSeedV1", true);
+}
+// 글씨색: 설정한 색을 그대로 쓴다. 밝은 배경에서 너무 연한 색(범주6, 타업무 등)과
+// 어두운 배경에서 너무 어두운 색만 읽히도록 보정한다 (라이트: 잉크와 섞기 / 다크: 밝은 글씨와 섞기)
+function luminance(hex) {
+  const m = /^#?([0-9a-f]{6})$/i.exec(hex || ""); if (!m) return null;
+  const n = parseInt(m[1], 16), lin = (c) => { c /= 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; };
+  return 0.2126 * lin(n >> 16) + 0.7152 * lin((n >> 8) & 255) + 0.0722 * lin(n & 255);
+}
+function inkMix(hex) {   // 라이트 모드: 이 비율만큼 원래 색 (나머지는 글씨색)
+  const L = luminance(hex); if (L === null) return "100%";
+  return L > 0.75 ? "40%" : L > 0.6 ? "58%" : L > 0.45 ? "80%" : "100%";
+}
+function inkMixDark(hex) {   // 다크 모드
+  const L = luminance(hex); if (L === null) return "100%";
+  return L < 0.04 ? "55%" : L < 0.1 ? "75%" : "100%";
+}
+function paint(elm, color) {
+  // 글씨색은 사용자가 정한 색을 보정 없이 그대로 쓴다 (연한 색도 일부러 고른 것)
+  elm.style.setProperty("--c", color);
+  elm.style.setProperty("--cmix-l", "100%");
+  elm.style.setProperty("--cmix-d", "100%");
+}
+
+// 팔레트 (일정 창·범주 추가에서 같이 쓴다)
+function paletteGrid(selected, onPick, { pickUnnamed = false } = {}) {
+  const grid = el("div", "pal-grid"); grid.setAttribute("role", "listbox");
+  NAVER_PALETTE.forEach((color, i) => {
+    const n = String(i + 1), named = !!catSettings[n]?.name;
+    const b = el("button", "pal-cell" + (n === selected ? " on" : "") + (pickUnnamed && named ? " taken" : "")); b.type = "button";
+    b.setAttribute("role", "option"); b.setAttribute("aria-selected", String(n === selected));
+    const sw = el("span", "pal-sw"); sw.style.background = color;
+    if (n === selected) sw.innerHTML = '<svg viewBox="0 0 24 24"><path d="M5 12l5 5 9-10"/></svg>';
+    b.append(sw, el("span", "pal-name", named ? catSettings[n].name : ""));
+    b.title = named ? catSettings[n].name : "이름 없는 범주";
+    b.onclick = () => onPick(n);
+    grid.append(b);
+  });
+  return grid;
+}
+
+const colorOf = (ev) => (ev.category ? catColor(ev.category) : calColors[calKey(ev)] || ev.color);
+
+async function api(path, opts = {}) {
+  const r = await fetch(path, { headers: { "Content-Type": "application/json" }, ...opts });
+  const body = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(body.detail || `오류 ${r.status}`);
+  return body;
+}
+
+function toast(msg, { action, onAction, ms } = {}) {
+  const t = $("#toast"), b = $("#toast-act");
+  $("#toast-msg").textContent = msg; t.hidden = false;
+  b.hidden = !action;
+  if (action) { b.textContent = action; b.onclick = () => { t.hidden = true; onAction(); }; }
+  clearTimeout(toast._t); toast._t = setTimeout(() => (t.hidden = true), ms || (action ? 8000 : 3500));
+}
+
+// ---------- 테마 ----------
+const ACCENTS = [["하늘", "#6b8fbf"], ["장미", "#c07b7b"], ["세이지", "#7c9a7e"], ["황토", "#b88a4a"], ["먹", "#5b5853"]];
+const PAPERS = [
+  ["미색 종이", "#f7f4ee", "#161513"], ["흰 종이", "#ffffff", "#141415"], ["회색 종이", "#efefea", "#171716"],
+  ["분홍 종이", "#fbf1ef", "#191515"], ["하늘 종이", "#eff3f8", "#13151a"], ["쑥색 종이", "#eff2ec", "#141613"],
+];
+function applyTheme() {
+  const root = document.documentElement;
+  const mode = store.get("themeMode", "system");
+  const accent = store.get("accent", ACCENTS[0][1]);
+  const paper = store.get("paper", { light: PAPERS[0][1], dark: PAPERS[0][2] });
+  if (mode === "system") delete root.dataset.theme; else root.dataset.theme = mode;
+  root.style.setProperty("--accent", accent);
+  root.style.setProperty("--page-light", paper.light);
+  root.style.setProperty("--page-dark", paper.dark);
+  for (const b of document.querySelectorAll("#mode button")) b.setAttribute("aria-checked", String(b.dataset.mode === mode));
+  for (const s of document.querySelectorAll("#swatches .swatch:not(.custom)")) s.setAttribute("aria-checked", String(s.dataset.c === accent));
+  for (const s of document.querySelectorAll("#papers .swatch")) s.setAttribute("aria-checked", String(s.dataset.c === paper.light));
+  const custom = $("#swatches .swatch.custom");
+  if (custom) {
+    const isCustom = !ACCENTS.some(([, c]) => c === accent);
+    custom.setAttribute("aria-checked", String(isCustom));
+    custom.style.background = isCustom ? accent : "";
+  }
+}
+function buildSwatches() {
+  const box = $("#swatches");
+  for (const [name, c] of ACCENTS) {
+    const b = el("button", "swatch"); b.type = "button"; b.dataset.c = c; b.style.setProperty("--c", c);
+    b.setAttribute("role", "radio"); b.setAttribute("aria-label", name); b.title = name;
+    b.onclick = () => { store.set("accent", c); applyTheme(); };
+    box.append(b);
+  }
+  const custom = el("label", "swatch custom"); custom.title = "직접 고르기";
+  custom.innerHTML = `${svg("i-plus")}<input type="color" aria-label="테마 색 직접 고르기">`;
+  const input = custom.querySelector("input");
+  input.value = store.get("accent", ACCENTS[0][1]);
+  input.oninput = () => { store.set("accent", input.value); applyTheme(); };
+  box.append(custom);
+
+  const papers = $("#papers");
+  for (const [name, light, dark] of PAPERS) {
+    const b = el("button", "swatch paper"); b.type = "button"; b.dataset.c = light;
+    b.style.setProperty("--c", light); b.style.setProperty("--c2", dark);
+    b.setAttribute("role", "radio"); b.setAttribute("aria-label", name); b.title = name;
+    b.onclick = () => { store.set("paper", { light, dark }); applyTheme(); };
+    papers.append(b);
+  }
+}
+for (const b of document.querySelectorAll("#mode button")) b.onclick = () => { store.set("themeMode", b.dataset.mode); applyTheme(); };
+
+// ---------- 사이드 메뉴 ----------
+function setSide(open) {
+  $("#side").classList.toggle("open", open);
+  $("#scrim").classList.toggle("open", open);
+  $("#side").inert = !open;
+  $("#open-side").setAttribute("aria-expanded", String(open));
+  if (open) $("#close-side").focus(); else $("#open-side").focus({ preventScroll: true });
+}
+$("#open-side").onclick = () => setSide(true);
+$("#close-side").onclick = () => setSide(false);
+$("#scrim").onclick = () => setSide(false);
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape") return;
+  if (!$("#picker").hidden) closePicker();
+  else if ($("#side").classList.contains("open")) setSide(false);
+});
+
+// ---------- 연/월 이동 ----------
+let pickerYear = view.getFullYear();
+function renderPicker() {
+  $("#py-label").textContent = `${pickerYear}년`;
+  const box = $("#py-months"); box.innerHTML = "";
+  const now = new Date();
+  for (let m = 0; m < 12; m++) {
+    const b = el("button", "month-pill", `${m + 1}월`); b.type = "button";
+    if (pickerYear === view.getFullYear() && m === view.getMonth()) b.setAttribute("aria-current", "true");
+    if (pickerYear === now.getFullYear() && m === now.getMonth()) b.classList.add("now");
+    b.onclick = () => { view = new Date(pickerYear, m, 1); closePicker(); loadEvents({ fresh: false }); };
+    box.append(b);
+  }
+}
+function openPicker() {
+  pickerYear = view.getFullYear(); renderPicker();
+  $("#picker").hidden = false; $("#month-btn").setAttribute("aria-expanded", "true");
+  $("#py-months [aria-current]")?.focus();
+}
+function closePicker() { $("#picker").hidden = true; $("#month-btn").setAttribute("aria-expanded", "false"); }
+$("#month-btn").onclick = (e) => { e.stopPropagation(); $("#picker").hidden ? openPicker() : closePicker(); };
+$("#py-prev").onclick = () => { pickerYear--; renderPicker(); };
+$("#py-next").onclick = () => { pickerYear++; renderPicker(); };
+document.addEventListener("click", (e) => { if (!$("#picker").hidden && !e.target.closest("#picker, #month-btn")) closePicker(); });
+
+// ---------- 데이터 ----------
+function gridRange() {
+  const start = addDays(view, -view.getDay());
+  return [start, addDays(start, 42)];
+}
+
+// 달마다 받아 둔 일정 (출처별). 다시 오면 바로 보여 주고 뒤에서 새로 받는다
+const monthCache = new Map();   // range -> {naver, google, holidays}
+let loadSeq = 0;
+let shownRange = null;   // 지금 화면에 그린 달
+function showRange(range) {
+  const c = monthCache.get(range) || {};
+  events = [...(c.naver || []), ...(c.google || [])];
+  if (c.holidays) holidays = new Map(c.holidays.map((h) => [h.date, h]));
+  indexByDay();
+  render();
+}
+async function fetchRange(range, { fresh = false, show = false, seq = 0 } = {}) {
+  const c = monthCache.get(range) || {};
+  monthCache.set(range, c);
+  const stillShowing = () => show && seq === loadSeq;
+  const jobs = [
+    api(`/api/events?${range}&sources=naver`).then((r) => { c.naver = r.events; if (stillShowing()) showRange(range); }),
+    api(`/api/events?${range}&sources=google${fresh ? "&fresh=1" : ""}`).then((r) => {
+      c.google = r.events;
+      if (stillShowing()) { showRange(range); if (r.errors.length) toast(r.errors.join(" / ")); }
+    }),
+    c.holidays ? Promise.resolve() : api(`/api/holidays?${range}`).then((r) => { c.holidays = r.days; if (stillShowing()) showRange(range); }),
+  ];
+  const res = await Promise.allSettled(jobs);
+  const fail = res.find((x) => x.status === "rejected");
+  if (fail && stillShowing()) toast("일정을 불러오지 못했습니다: " + fail.reason.message);
+  if (monthCache.size > 12) monthCache.delete(monthCache.keys().next().value);
+}
+function rangeOf(firstOfMonth) {
+  const s = addDays(firstOfMonth, -firstOfMonth.getDay());
+  return `start=${ymd(s)}&end=${ymd(addDays(s, 42))}`;
+}
+async function loadEvents({ fresh = true } = {}) {
+  const range = rangeOf(view);
+  const seq = ++loadSeq;
+  if (monthCache.has(range)) showRange(range);      // 받아 둔 게 있으면 바로
+  else if (shownRange !== range) { events = []; indexByDay(); render(); }   // 다른 달로 갈 때만 비운다
+  shownRange = range;
+  await fetchRange(range, { fresh, show: true, seq });
+  if (seq !== loadSeq) return;
+  // 앞뒤 달은 미리 받아 둔다
+  for (const dm of [1, -1]) {
+    const r = rangeOf(new Date(view.getFullYear(), view.getMonth() + dm, 1));
+    if (!monthCache.has(r)) fetchRange(r).catch(() => {});
+  }
+}
+// 저장·이동 뒤: 다른 달 저장본은 버리고, 지금 보는 달은 새 값이 올 때까지 그대로 둔다
+// (비우면 잠깐 짧아진 화면 때문에 스크롤이 맨 위로 튄다)
+const invalidateMonths = () => { for (const k of [...monthCache.keys()]) if (k !== shownRange) monthCache.delete(k); };
+
+function eventDays(ev) {
+  const days = [];
+  if (ev.allDay) {
+    let d = parseYmd(ev.start); const end = parseYmd(ev.end);
+    do { days.push(ymd(d)); d = addDays(d, 1); } while (d < end);
+    return days;
+  }
+  const s = new Date(ev.start), e = new Date(new Date(ev.end).getTime() - 1);
+  let d = new Date(s.getFullYear(), s.getMonth(), s.getDate());
+  do { days.push(ymd(d)); d = addDays(d, 1); } while (d <= e);
+  return days;
+}
+
+const isHidden = (ev) => hidden.has(calKey(ev));
+function visible(ev) {
+  if (isHidden(ev)) return false;
+  if ($("#hide-done").checked && ev.done) return false;
+  return true;
+}
+
+function indexByDay() {
+  byDay = new Map();
+  for (const ev of events) {
+    if (!visible(ev)) continue;
+    for (const d of eventDays(ev)) {
+      if (!byDay.has(d)) byDay.set(d, []);
+      byDay.get(d).push(ev);
+    }
+  }
+}
+
+function colorRow(key, defColor, name, extra, onColor) {
+  const li = el("li");
+  paint(li, defColor);
+  const pick = el("span", "color-pick"); pick.title = "글씨 색 바꾸기";
+  const input = document.createElement("input"); input.type = "color"; input.value = defColor; input.setAttribute("aria-label", `${name} 색 바꾸기`);
+  input.oninput = () => paint(li, input.value);
+  input.onchange = () => onColor(input.value);
+  pick.append(input);
+  li.append(pick);
+  if (extra) li.append(extra);
+  return li;
+}
+
+async function loadCalendars() {
+  try { calendars = await api("/api/calendars"); } catch { calendars = []; }
+  const dsel = $("#default-cal"); dsel.innerHTML = "";
+  dsel.append(new Option("마지막에 쓴 캘린더", ""));
+  for (const c of calendars.filter((c) => c.writable)) {
+    dsel.append(new Option(`${c.source === "naver" ? "네이버" : "구글"} · ${c.name}`, c.source + "\u0000" + c.id));
+  }
+  dsel.value = store.get("defaultCal", "") || "";
+  dsel.onchange = () => store.set("defaultCal", dsel.value || null);
+  for (const src of ["naver", "google"]) {
+    const ul = $(`#cals-${src}`); ul.innerHTML = "";
+    for (const c of calendars.filter((c) => c.source === src)) {
+      const key = src + "|" + c.id;
+      const label = el("label");
+      label.innerHTML = `<span class="name"></span>${c.writable ? "" : '<span class="ro">읽기 전용</span>'}<input type="checkbox" class="box">`;
+      label.querySelector(".name").textContent = c.name;
+      const cb = label.querySelector("input");
+      cb.checked = !hidden.has(key);
+      cb.onchange = () => {
+        cb.checked ? hidden.delete(key) : hidden.add(key);
+        store.set("hiddenCals", [...hidden]); indexByDay(); render();
+      };
+      ul.append(colorRow(key, calColors[key] || c.color, c.name, label, (v) => {
+        calColors[key] = v; store.set("calColors", calColors); render();
+      }));
+    }
+  }
+  try { categories = await api("/api/naver/categories"); } catch { categories = []; }
+  renderCategories();
+}
+
+function allCategories() {
+  // 일정에 쓰인 범주 + 사용자가 '범주 추가'로 만든 범주(아직 일정이 없는 것)
+  const list = categories.map((c) => ({ color: c.color, count: c.count }));
+  for (const [num, v] of Object.entries(catSettings)) {
+    if (v.added && !list.some((c) => c.color === num)) list.push({ color: num, count: 0 });
+  }
+  return list;
+}
+
+function renderCategories() {
+  const ul = $("#cats"); ul.innerHTML = "";
+  for (const cat of allCategories()) {
+    const wrap = el("div", "cat-row");
+    const name = document.createElement("input");
+    name.className = "cat-name"; name.value = catSettings[cat.color]?.name || ""; name.placeholder = "이름 없는 범주";
+    name.setAttribute("aria-label", "범주 이름");
+    name.onchange = () => {
+      catSettings[cat.color] = { ...catSettings[cat.color], name: name.value.trim() };
+      store.set("catSettings", catSettings); render();
+    };
+    if (cat.count) wrap.append(name, el("span", "ro", `${cat.count.toLocaleString()}개`)); else wrap.append(name);
+    ul.append(colorRow("cat|" + cat.color, catColor(cat.color), catName(cat.color), wrap, (v) => {
+      catSettings[cat.color] = { ...catSettings[cat.color], color: v };
+      store.set("catSettings", catSettings); render();
+    }));
+  }
+}
+
+const catForm = $("#cat-form");
+let newCatNum = null;
+function renderCatFormPalette() {
+  const box = $("#cat-form-pal"); box.innerHTML = "";
+  box.append(paletteGrid(newCatNum, (n) => {
+    if (catSettings[n]?.name) { toast(`이미 '${catSettings[n].name}' 범주가 있는 색이에요`); return; }
+    newCatNum = n; renderCatFormPalette(); catForm.name.focus();
+  }, { pickUnnamed: true }));
+}
+$("#add-cat").onclick = () => {
+  newCatNum = null; catForm.name.value = "";
+  renderCatFormPalette();
+  catForm.hidden = false; $("#add-cat").hidden = true;
+};
+$("#cat-cancel").onclick = () => { catForm.hidden = true; $("#add-cat").hidden = false; };
+catForm.onsubmit = (e) => {
+  e.preventDefault();
+  if (!newCatNum) { toast("팔레트에서 색을 골라 주세요"); return; }
+  catSettings[newCatNum] = { ...catSettings[newCatNum], name: catForm.name.value.trim(), added: true };
+  store.set("catSettings", catSettings);
+  catForm.hidden = true; $("#add-cat").hidden = false;
+  renderCategories(); render();
+};
+
+// ---------- 그리기 ----------
+function checkbox(ev) {
+  const cb = document.createElement("input");
+  cb.type = "checkbox"; cb.className = "box"; cb.checked = ev.done; cb.disabled = !ev.canToggle;
+  cb.setAttribute("aria-label", `${ev.title} ${ev.done ? "완료 해제" : "완료"}`);
+  if (!ev.canToggle) cb.title = "반복 일정은 네이버 캘린더에서 체크";
+  cb.onclick = (e) => e.stopPropagation();
+  cb.onchange = () => toggleDone(ev, cb.checked, cb);
+  return cb;
+}
+
+function sortDay(list) {
+  if (!$("#done-last").checked) return list;
+  return [...list].sort((a, b) => a.done - b.done);
+}
+
+function render() {
+  // 다시 그려도 스크롤 위치는 그대로 (달력·날짜 목록·좁은 화면의 본문)
+  const scrollers = [$("#grid"), $(".body"), $("#day-list"), $("main.cal")].filter(Boolean);
+  const saved = scrollers.map((x) => [x, x.scrollTop, x.scrollLeft]);
+  try { renderInner(); } finally { for (const [x, t, l] of saved) { x.scrollTop = t; x.scrollLeft = l; } }
+}
+function renderInner() {
+  $("#numeral").textContent = pad(view.getMonth() + 1);
+  $("#year").firstChild.textContent = `${view.getFullYear()}년`;
+  document.title = `${view.getFullYear()}년 ${view.getMonth() + 1}월`;
+  const grid = $("#grid"); grid.innerHTML = "";
+  const [start] = gridRange();
+  const today = ymd(new Date());
+  const weekKeys = [0, 7, 14, 21, 28, 35].map((i) => ymd(addDays(start, i)));
+  const allOpen = weekKeys.every((k) => fullWeeks.has(k));
+  const wa = $("#wk-all");
+  wa.innerHTML = svg(allOpen ? "i-collapse" : "i-expand");
+  wa.title = allOpen ? "모든 주 접기" : "모든 주 펼치기"; wa.setAttribute("aria-label", wa.title);
+  wa.setAttribute("aria-pressed", String(allOpen));
+  wa.onclick = () => {
+    for (const k of weekKeys) allOpen ? fullWeeks.delete(k) : fullWeeks.add(k);
+    store.set("fullWeeks", [...fullWeeks].slice(-60)); render();
+  };
+  // 여러 날 일정 이어서 보기: 주마다 막대를 줄(lane)에 배치
+  const spanOn = $("#span-multi").checked;
+  const weekLanes = [];
+  const isMulti = (ev) => spanOn && eventDays(ev).length > 1;
+  if (spanOn) {
+    const seen = new Set();
+    for (let w = 0; w < 6; w++) {
+      const days = [...Array(7)].map((_, j) => ymd(addDays(start, w * 7 + j)));
+      const segs = [];
+      for (const [j, k] of days.entries()) {
+        for (const ev of byDay.get(k) || []) {
+          if (!isMulti(ev) || seen.has(ev.id + "|" + w)) continue;
+          seen.add(ev.id + "|" + w);
+          const evDays = eventDays(ev);
+          const c0 = j, c1 = days.reduce((last, dk, jj) => (evDays.includes(dk) ? jj : last), j);
+          segs.push({ ev, c0, c1, head: evDays[0] === k, tail: evDays[evDays.length - 1] === days[c1] });
+        }
+      }
+      segs.sort((a, b) => a.c0 - b.c0 || (b.c1 - b.c0) - (a.c1 - a.c0));
+      const lanes = [];
+      for (const sg of segs) {
+        let l = lanes.findIndex((end) => end < sg.c0);
+        if (l < 0) { l = lanes.length; lanes.push(-1); }
+        lanes[l] = sg.c1; sg.lane = l;
+      }
+      weekLanes.push({ segs, count: lanes.length });
+    }
+  }
+  for (let i = 0; i < 42; i++) {
+    const d = addDays(start, i), key = ymd(d);
+    const wk = ymd(addDays(start, i - (i % 7)));
+    const full = fullWeeks.has(wk);
+    const w = Math.floor(i / 7);
+    const laneCount = spanOn ? weekLanes[w].count : 0;
+    if (i % 7 === 0 && spanOn) {
+      for (const sg of weekLanes[w].segs) {
+        const bar = el("div", "span-bar" + (sg.ev.done ? " done" : "") + (sg.head ? " head" : "") + (sg.tail ? " tail" : ""));
+        bar.style.gridRow = String(w + 1);
+        bar.style.gridColumn = `${sg.c0 + 2} / ${sg.c1 + 3}`;
+        bar.style.marginTop = `${32 + sg.lane * 22}px`;
+        paint(bar, colorOf(sg.ev));
+        bar.tabIndex = 0; bar.setAttribute("role", "button");
+        bar.title = `${sg.ev.calendarName} · ${sg.ev.title} (${whenText(sg.ev)})`;
+        bar.append(el("span", "ttl", sg.ev.title));
+        bar.onclick = (e) => { e.stopPropagation(); openEdit(sg.ev); };
+        bar.onkeydown = (e) => { if (e.key === "Enter") openEdit(sg.ev); };
+        if (sg.ev.canEdit && !sg.ev.recurring) {
+          bar.draggable = true;
+          const from = eventDays(sg.ev)[0];
+          bar.ondragstart = (e) => { dragging = { ev: sg.ev, from }; e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", sg.ev.title); };
+          bar.ondragend = () => { dragging = null; document.querySelectorAll(".drop").forEach((c) => c.classList.remove("drop")); };
+        }
+        grid.append(bar);
+      }
+    }
+    if (i % 7 === 0) {
+      const b = el("button", "wk-btn" + (full ? " on" : "")); b.type = "button";
+      b.setAttribute("aria-pressed", String(full));
+      b.title = full ? "이 주 접기" : "이 주 일정 전체 보기";
+      b.setAttribute("aria-label", b.title);
+      b.innerHTML = svg(full ? "i-collapse" : "i-expand");
+      b.onclick = () => {
+        full ? fullWeeks.delete(wk) : fullWeeks.add(wk);
+        store.set("fullWeeks", [...fullWeeks].slice(-60)); render();
+      };
+      b.style.gridRow = String(w + 1); b.style.gridColumn = "1";
+      grid.append(b);
+    }
+    const hol = holidays.get(key);
+    const cell = el("div", "cell" + (full ? " full" : "") + (d.getMonth() !== view.getMonth() ? " other" : "") + (key === today ? " today" : "")
+      + (key === selected ? " sel" : "") + (d.getDay() === 0 || hol?.off ? " red" : ""));
+    const numRow = el("div", "num-row");
+    numRow.append(el("span", "num", d.getDate()));
+    if (key === today) numRow.append(el("span", "today-chip", "오늘"));
+    if (hol) { const h = el("span", "hol" + (hol.off ? " off" : ""), hol.name); h.title = hol.name; numRow.append(h); }
+    cell.append(numRow);
+    cell.style.gridRow = String(w + 1); cell.style.gridColumn = String((i % 7) + 2);
+    if (laneCount) { const sp = el("div", "lane-space"); sp.style.height = `${laneCount * 22}px`; cell.append(sp); }
+    const all = sortDay(byDay.get(key) || []);
+    const list = all.filter((ev) => !isMulti(ev));
+    const cap = Math.max(1, 4 - laneCount);
+    for (const ev of full ? list : list.slice(0, cap)) {
+      cell.append(makeChip(ev, key));
+    }
+    if (!full && list.length > cap) {
+      const m = el("button", "more", `${list.length - cap}개 더`); m.type = "button";
+      m.setAttribute("aria-haspopup", "dialog");
+      m.onclick = (e) => { e.stopPropagation(); selected = key; render(); openDayPop(key); };
+      cell.append(m);
+    }
+    cell.dataset.day = key;
+    cell.ondragover = (e) => { if (dragging) { e.preventDefault(); e.dataTransfer.dropEffect = "move"; cell.classList.add("drop"); } };
+    cell.ondragleave = (e) => { if (!cell.contains(e.relatedTarget)) cell.classList.remove("drop"); };
+    cell.ondrop = (e) => { e.preventDefault(); cell.classList.remove("drop"); if (dragging) moveEvent(dragging.ev, dragging.from, key); };
+    cell.onclick = () => { selected = key; render(); };
+    cell.ondblclick = (e) => { if (!e.target.closest(".chip, .more")) { selected = key; openAdd(key); } };
+    grid.append(cell);
+  }
+  renderDay();
+}
+
+function makeChip(ev, key) {
+  const chip = el("div", "chip" + (ev.done ? " done" : ""));
+  if (ev.canEdit && !ev.recurring) {
+    chip.draggable = true;
+    chip.ondragstart = (e) => {
+      dragging = { ev, from: key };
+      e.dataTransfer.effectAllowed = "move";
+      e.dataTransfer.setData("text/plain", ev.title);
+      chip.classList.add("dragging");
+      closeDayPop();
+    };
+    chip.ondragend = () => { chip.classList.remove("dragging"); dragging = null; document.querySelectorAll(".drop").forEach((c) => c.classList.remove("drop")); };
+  }
+  chip.tabIndex = 0; chip.setAttribute("role", "button");
+  chip.onkeydown = (e) => { if (e.key === "Enter" && e.target === chip) { e.preventDefault(); openEdit(ev); } };
+  paint(chip, colorOf(ev));
+  chip.title = `${ev.calendarName} · ${ev.title}` + (ev.memo ? `\n\n${ev.memo}` : "");
+  chip.append(checkbox(ev));
+  if (!ev.allDay) { chip.classList.add("has-t"); chip.append(el("span", "t", hm(new Date(ev.start)))); }
+  chip.append(el("span", "ttl", ev.title));
+  chip.onclick = (e) => { e.stopPropagation(); closeDayPop(); selected = key; render(); openEdit(ev); };
+  return chip;
+}
+
+let dragging = null;
+function shiftBody(ev, days) {
+  if (ev.allDay) {
+    const s = addDays(parseYmd(ev.start), days), last = addDays(parseYmd(ev.end), days - 1);
+    return { date: ymd(s), endDate: ymd(last), allDay: true };
+  }
+  const s = new Date(ev.start), e = new Date(ev.end);
+  const ns = addDays(s, days), ne = addDays(e, days);
+  return { date: ymd(ns), endDate: ymd(ne), allDay: false, startTime: hm(ns), endTime: hm(ne) };
+}
+async function moveEvent(ev, from, to) {
+  const days = Math.round((parseYmd(to) - parseYmd(from)) / 86400000);
+  if (!days) return;
+  try {
+    await api(`/api/events?id=${encodeURIComponent(ev.id)}`, { method: "PATCH", body: JSON.stringify(shiftBody(ev, days)) });
+    selected = to;
+    invalidateMonths();
+    await loadEvents();
+    toast(`'${ev.title}' 일정을 ${parseYmd(to).getMonth() + 1}월 ${parseYmd(to).getDate()}일로 옮겼습니다`, { action: "되돌리기", onAction: async () => {
+      try { await api(`/api/events?id=${encodeURIComponent(ev.id)}`, { method: "PATCH", body: JSON.stringify(shiftBody(ev, 0)) }); selected = from; invalidateMonths(); loadEvents(); }
+      catch (err) { toast("되돌리기 실패: " + err.message); }
+    } });
+  } catch (err) { toast("옮기기 실패: " + err.message); }
+}
+
+// 'N개 더' → 그 날짜 칸 옆에 붙는 작은 창
+let popDay = null;
+let fullWeeks = new Set(store.get("fullWeeks", []));   // 펼친 주 (그 주 일요일 날짜)
+function openDayPop(key) {
+  popDay = key;
+  const pop = $("#day-pop");
+  const d = parseYmd(key);
+  $("#day-pop-title").textContent = `${d.getMonth() + 1}월 ${d.getDate()}일 ${"일월화수목금토"[d.getDay()]}요일`;
+  const box = $("#day-pop-list"); box.innerHTML = "";
+  for (const ev of sortDay(byDay.get(key) || [])) box.append(makeChip(ev, key));
+  pop.hidden = false;
+  const cell = [...document.querySelectorAll(".cell")].find((c) => c.dataset.day === key);
+  const r = cell.getBoundingClientRect();
+  const w = pop.offsetWidth, h = pop.offsetHeight;
+  let left = r.right + 8;
+  if (left + w > innerWidth - 16) left = r.left - w - 8;      // 오른쪽에 자리가 없으면 왼쪽에
+  left = Math.max(16, left);
+  const top = Math.min(Math.max(16, r.top), innerHeight - h - 16);
+  pop.style.left = `${left}px`; pop.style.top = `${Math.max(16, top)}px`;
+  box.querySelector(".chip")?.focus();
+}
+function closeDayPop() { $("#day-pop").hidden = true; popDay = null; }
+$("#day-pop-x").onclick = closeDayPop;
+document.addEventListener("click", (e) => { if (popDay && !e.target.closest("#day-pop, .more, dialog")) closeDayPop(); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && popDay) closeDayPop(); });
+addEventListener("resize", closeDayPop);
+
+function whenText(ev) {
+  if (ev.allDay) {
+    const s = parseYmd(ev.start), last = addDays(parseYmd(ev.end), -1);
+    return last > s ? `${md(s)}–${md(last)} 종일` : "종일";
+  }
+  const s = new Date(ev.start), e = new Date(ev.end);
+  const lastMoment = new Date(e.getTime() - 1);
+  if (ymd(s) === ymd(lastMoment)) return `${hm(s)}–${hm(e)}`;
+  return `${md(s)} ${hm(s)} – ${md(e)} ${hm(e)}`;
+}
+
+function agendaItem(ev, { showDate = false } = {}) {
+  const li = el("li", ev.done ? "done" : "");
+  paint(li, colorOf(ev));
+  const body = el("button", "item"); body.type = "button";
+  body.append(el("span", "title", ev.title));
+  const meta = el("span", "meta");
+  const parts = [];
+  if (showDate) parts.push(ev.allDay ? ev.start.replaceAll("-", ".") : ymd(new Date(ev.start)).replaceAll("-", "."));
+  parts.push(whenText(ev), ev.calendarName);
+  if (ev.category) parts.push(catName(ev.category));
+  if (ev.location) parts.push(ev.location);
+  meta.append(el("span", null, parts.join(" · ")));
+  if (!ev.canToggle) meta.insertAdjacentHTML("beforeend", svg("i-repeat"));
+  if (ev.attachments?.length) meta.insertAdjacentHTML("beforeend", svg("i-clip"));
+  body.append(meta);
+  if (ev.memo) {
+    const memo = el("span", "memo", ev.memo); memo.title = "메모 넓게 보기";
+    memo.onclick = (e) => { e.stopPropagation(); openMemoFor(ev); };
+    body.append(memo);
+  }
+  body.onclick = () => openEdit(ev);
+  li.append(checkbox(ev), body);
+  return li;
+}
+
+function renderDay() {
+  const d = parseYmd(selected);
+  const hol = holidays.get(selected);
+  $("#day-title").textContent = `${d.getMonth() + 1}월 ${d.getDate()}일 ${"일월화수목금토"[d.getDay()]}요일` + (hol ? ` · ${hol.name}` : "");
+  $("#day-title").classList.toggle("red", d.getDay() === 0 || !!hol?.off);
+  const list = sortDay(byDay.get(selected) || []);
+  const doneN = list.filter((e) => e.done).length;
+  $("#day-count").textContent = list.length ? `${doneN}/${list.length} 완료` : "";
+  const ul = $("#day-list"); ul.innerHTML = "";
+  if (!list.length) { ul.append(el("li", "empty", "일정 없음")); return; }
+  for (const ev of list) ul.append(agendaItem(ev));
+}
+
+async function toggleDone(ev, done, cb) {
+  cb.disabled = true;
+  try {
+    await api("/api/done", { method: "POST", body: JSON.stringify({ id: ev.id, done }) });
+    for (const x of events) if (x.id === ev.id) x.done = done;
+    for (const c of monthCache.values()) for (const k of ["naver", "google"]) for (const x of c[k] || []) if (x.id === ev.id) x.done = done;
+    indexByDay(); render();
+  } catch (err) {
+    cb.checked = !done; cb.disabled = false;
+    toast("완료 표시 실패: " + err.message);
+  }
+}
+
+// ---------- 상태 ----------
+async function refreshStatus() {
+  let st;
+  try { st = await api("/api/status"); } catch { $("#sync").textContent = "서버 연결 끊김"; return; }
+  $("#stale").hidden = st.version === API_VERSION;
+  const n = st.naver;
+  let txt = "";
+  if (n.state === "syncing") txt = `네이버 불러오는 중 ${n.done}/${n.total}`;
+  else if (n.state === "error") txt = "네이버 오류";
+  else if (n.state === "no_credentials") txt = "네이버 계정 없음";
+  else if (n.last) txt = `동기화 ${n.last.slice(11, 16)}`;
+  $("#sync").textContent = txt;
+  $("#sync").title = n.error || "";
+
+  const g = st.google, box = $("#google-connect");
+  if (g.state === "connected" && !g.error) box.hidden = true;
+  else {
+    box.hidden = false;
+    const msg = {
+      no_credentials: "credentials.json 이 없습니다. 구글_연결_방법.md 참고",
+      disconnected: "구글 계정 연결 전",
+      connecting: "브라우저에서 구글 로그인을 마쳐주세요",
+      error: "연결 오류: " + (g.error || ""),
+      connected: "오류: " + (g.error || ""),
+    }[g.state] || g.state;
+    box.replaceChildren(el("span", null, msg));
+    if (g.state !== "connecting" && g.state !== "no_credentials") {
+      const b = el("button", "btn ghost", "구글 연결"); b.type = "button";
+      b.onclick = async () => { await api("/api/google/connect", { method: "POST" }); refreshStatus(); };
+      box.append(b);
+    }
+  }
+  const sig = n.state + g.state;
+  if (refreshStatus._prev && refreshStatus._prev !== sig && n.state !== "syncing") { await loadCalendars(); await loadEvents(); }
+  refreshStatus._prev = sig;
+}
+
+// ---------- 일정 추가 / 수정 ----------
+let editing = null;      // 수정 중인 일정 (없으면 추가)
+let original = null;     // 열었을 때의 폼 값 (바뀐 것만 보내고, 닫을 때 버릴지 묻는 데 씀)
+const f = $("#form");
+
+// 시간 칸: 직접 입력은 24시간제로 해석(09 → 오전 9시, 21 → 오후 9시), 목록에서 고르기, 오전/오후 버튼은 12시간 넘기기
+function timeField(root, onCommit) {
+  const hidden = root.querySelector("input[type=hidden]");
+  const input = root.querySelector(".tf-input");
+  const ampm = root.querySelector(".ampm");
+  const list = root.querySelector(".tf-list");
+  const toMin = (v) => { const [h, m] = v.split(":").map(Number); return h * 60 + m; };
+  const fromMin = (n) => { n = ((n % 1440) + 1440) % 1440; return `${pad(Math.floor(n / 60))}:${pad(n % 60)}`; };
+  const label = (v) => { const [h, m] = v.split(":").map(Number); return [h < 12 ? "오전" : "오후", `${pad(h % 12 || 12)}:${pad(m)}`]; };
+
+  function set(v, commit = false) {
+    hidden.value = v;
+    const [ap, t] = label(v);
+    ampm.textContent = ap; input.value = t;
+    if (commit) onCommit?.(v);
+  }
+  function parse(text) {
+    const s = text.trim();
+    let h, m = 0;
+    const colon = s.match(/^(\d{1,2})\s*[:.]\s*(\d{1,2})$/);
+    if (colon) { h = +colon[1]; m = +colon[2]; }
+    else {
+      const d = s.replace(/\D/g, "");
+      if (!d) return null;
+      if (d.length <= 2) h = +d;
+      else if (d.length === 3) { h = +d[0]; m = +d.slice(1); }
+      else { h = +d.slice(0, 2); m = +d.slice(2, 4); }
+    }
+    if (/오후|pm/i.test(s) && h < 12) h += 12;
+    if (/오전|am/i.test(s) && h === 12) h = 0;
+    if (h > 23 || m > 59) return null;
+    return `${pad(h)}:${pad(m)}`;
+  }
+  function buildList() {
+    list.innerHTML = "";
+    for (let n = 0; n < 1440; n += 60) {
+      const v = fromMin(n), [ap, t] = label(v);
+      const li = el("li", null, `${ap} ${t}`); li.dataset.v = v; li.setAttribute("role", "option");
+      li.onmousedown = (e) => { e.preventDefault(); typed = false; set(v, true); close(); };
+      list.append(li);
+    }
+  }
+  function open() {
+    if (input.disabled) return;
+    if (!list.children.length) buildList();
+    list.hidden = false;
+    const cur = toMin(hidden.value), near = Math.floor(cur / 60) * 60;
+    for (const li of list.children) li.classList.toggle("on", li.dataset.v === hidden.value);
+    const target = [...list.children].find((li) => toMin(li.dataset.v) >= near) || list.lastChild;
+    list.scrollTop = target.offsetTop - 64;
+  }
+  function close() { list.hidden = true; }
+  let typed = false;   // 사용자가 직접 친 경우에만 24시간제로 다시 해석한다 (보이는 12시간 표시를 다시 읽지 않도록)
+  function commitTyped() {
+    if (!typed) { set(hidden.value); return; }
+    typed = false;
+    const v = parse(input.value);
+    if (v) set(v, v !== hidden.value); else set(hidden.value);
+  }
+  input.addEventListener("input", () => { typed = true; });
+  input.addEventListener("focus", () => { open(); input.select(); });
+  input.addEventListener("click", open);
+  input.addEventListener("blur", () => { commitTyped(); close(); });
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); commitTyped(); close(); }
+    else if (e.key === "Escape" && !list.hidden) { e.preventDefault(); e.stopPropagation(); close(); }
+    else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+      e.preventDefault();
+      const base = typed ? parse(input.value) || hidden.value : hidden.value;
+      typed = false;
+      set(fromMin(toMin(base) + (e.key === "ArrowUp" ? 15 : -15)), true);
+    }
+  });
+  ampm.onclick = () => { typed = false; set(fromMin(toMin(hidden.value) + 720), true); };
+  return { set, get: () => hidden.value, toMin, fromMin };
+}
+
+const tfStart = timeField($("#tf-start"), (v) => {
+  // 시작을 옮기면 종료도 같은 길이만큼 따라간다
+  const dur = Math.max(30, tfStart.toMin(lastStart.end) - tfStart.toMin(lastStart.start));
+  tfEnd.set(tfStart.fromMin(tfStart.toMin(v) + dur));
+  if (tfStart.toMin(v) + dur >= 1440 && f.endDate.value === f.date.value) f.endDate.value = ymd(addDays(parseYmd(f.date.value), 1));
+  rememberTimes();
+});
+const tfEnd = timeField($("#tf-end"), () => rememberTimes());
+let lastStart = { start: "09:00", end: "10:00" };
+const rememberTimes = () => { lastStart = { start: tfStart.get(), end: tfEnd.get() }; };
+
+// 시작 날짜를 바꾸면 종료 날짜도 같은 간격만큼 따라간다
+let lastDate = null;
+f.date.addEventListener("focus", () => { lastDate = f.date.value; });
+f.date.addEventListener("change", () => {
+  if (!f.date.value) return;
+  const prev = lastDate || f.date.value;
+  const gap = f.endDate.value ? Math.round((parseYmd(f.endDate.value) - parseYmd(prev)) / 86400000) : 0;
+  f.endDate.value = ymd(addDays(parseYmd(f.date.value), Math.max(0, gap)));
+  lastDate = f.date.value;
+});
+f.endDate.addEventListener("change", () => {
+  if (f.endDate.value && f.date.value && f.endDate.value < f.date.value) f.endDate.value = f.date.value;
+});
+
+function fillCalendarSelect(ev) {
+  const sel = f.cal; sel.innerHTML = "";
+  const last = store.get("defaultCal", null) || store.get("lastCal", null);
+  for (const [src, label] of [["naver", "네이버"], ["google", "구글"]]) {
+    const cals = calendars.filter((c) => c.source === src && (c.writable || (ev && c.id === ev.calendarId)));
+    if (!cals.length) continue;
+    const og = document.createElement("optgroup"); og.label = label;
+    for (const c of cals) {
+      const o = el("option", null, c.name); o.value = src + "\u0000" + c.id;
+      if (ev ? (src === ev.source && c.id === ev.calendarId) : last === o.value) o.selected = true;
+      og.append(o);
+    }
+    sel.append(og);
+  }
+}
+
+// 범주: 제목 왼쪽 동그라미를 누르면 네이버와 같은 팔레트가 열린다
+let formCat = "";
+const catValue = () => formCat;
+function calColorOfForm() {
+  const [src, id] = (f.cal.value || "").split("\u0000");
+  const c = calendars.find((x) => x.source === src && x.id === id);
+  return c ? calColors[src + "|" + id] || c.color : "var(--muted)";
+}
+function fillCategoryChips(current) {   // (이름은 예전 그대로) 범주 값과 동그라미를 맞춘다
+  formCat = current || "";
+  const dot = $("#cat-dot");
+  dot.style.setProperty("--c", formCat ? catColor(formCat) : calColorOfForm());
+  dot.classList.toggle("none", !formCat);
+  dot.title = formCat ? `범주: ${catName(formCat)}` : "범주 없음 (캘린더 색)";
+  dot.setAttribute("aria-label", dot.title + " · 바꾸기");
+  $("#cat-pop").hidden = true;
+}
+function openCatPop() {
+  if ($("#cat-dot").disabled) return;
+  const pop = $("#cat-pop"); pop.innerHTML = "";
+  const none = el("button", "pal-none" + (formCat ? "" : " on"), "범주 없음 (캘린더 색)"); none.type = "button";
+  none.onclick = () => fillCategoryChips("");
+  pop.append(none, paletteGrid(formCat, (n) => fillCategoryChips(n)));
+  pop.hidden = false;
+  pop.querySelector(".pal-cell.on, .pal-none")?.focus();
+}
+$("#cat-dot").onclick = (e) => { e.stopPropagation(); $("#cat-pop").hidden ? openCatPop() : ($("#cat-pop").hidden = true); };
+document.addEventListener("click", (e) => { if (!$("#cat-pop").hidden && !e.target.closest("#cat-pop, #cat-dot")) $("#cat-pop").hidden = true; });
+$("#cat-pop").addEventListener("keydown", (e) => { if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); $("#cat-pop").hidden = true; $("#cat-dot").focus(); } });
+
+// 알림: 줄마다 프리셋 하나, '직접 입력'이면 날짜·시간을 정한다. 등록·수정 모두에서 편집
+const ALARM_PRESETS = [[0, "정시"], [5, "5분 전"], [10, "10분 전"], [15, "15분 전"], [30, "30분 전"], [60, "1시간 전"],
+  [120, "2시간 전"], [180, "3시간 전"], [720, "12시간 전"], [1440, "1일(24시간) 전"], [2880, "2일(48시간) 전"],
+  [10080, "1주일(168시간) 전"]];
+let alarmRows = [];   // [{min}] 또는 [{custom:true, date:'YYYY-MM-DD', time:'HH:MM'}]
+function alarmLabel(m) {
+  const p = ALARM_PRESETS.find(([v]) => v === m);
+  if (p) return p[1];
+  if (m % 1440 === 0) return `${m / 1440}일 전`;
+  if (m % 60 === 0) return `${m / 60}시간 전`;
+  return `${m}분 전`;
+}
+function eventStart() {   // 폼에 적힌 시작 시각 (종일이면 그날 0시)
+  const d = parseYmd(f.date.value || selected);
+  if (!f.allDay.checked) { const [h, m] = tfStart.get().split(":").map(Number); d.setHours(h, m); }
+  return d;
+}
+function rowMinutes(r) {
+  if (!r.custom) return r.min;
+  const [y, mo, d] = r.date.split("-").map(Number), [h, mi] = r.time.split(":").map(Number);
+  return Math.round((eventStart() - new Date(y, mo - 1, d, h, mi)) / 60000);
+}
+const alarmMinutes = () => [...new Set(alarmRows.map(rowMinutes))].sort((a, b) => a - b);
+function setAlarmRows(mins) {
+  const start = eventStart();
+  alarmRows = mins.map((m) => {
+    if (ALARM_PRESETS.some(([v]) => v === m)) return { min: m };
+    const at = new Date(start.getTime() - m * 60000);
+    return { custom: true, date: ymd(at), time: hm(at) };
+  });
+  renderAlarms();
+}
+function renderAlarms() {
+  const ul = $("#alarm-list"); ul.innerHTML = "";
+  alarmRows.forEach((r, i) => {
+    const li = el("li", "alarm-row");
+    const sel = document.createElement("select"); sel.setAttribute("aria-label", "알림 시각");
+    sel.append(new Option("직접 입력", "custom"));
+    for (const [v, label] of ALARM_PRESETS) sel.append(new Option(label, String(v)));
+    sel.value = r.custom ? "custom" : String(r.min);
+    sel.onchange = () => {
+      if (sel.value === "custom") {
+        const at = new Date(eventStart().getTime() - (r.min || 0) * 60000);
+        alarmRows[i] = { custom: true, date: ymd(at), time: hm(at) };
+      } else alarmRows[i] = { min: Number(sel.value) };
+      renderAlarms();
+    };
+    li.append(sel);
+    if (r.custom) {
+      const d = document.createElement("input"); d.type = "date"; d.value = r.date; d.setAttribute("aria-label", "알림 날짜");
+      d.onchange = () => { r.date = d.value; };
+      const tf = el("div", "tf tf-small");
+      tf.innerHTML = `<button type="button" class="ampm">오전</button><input class="tf-input" inputmode="numeric" autocomplete="off" aria-label="알림 시간"><input type="hidden"><ul class="tf-list" role="listbox" hidden></ul>`;
+      const field = timeField(tf, (v) => { r.time = v; });
+      field.set(r.time);
+      li.append(d, tf);
+    }
+    const x = el("button", "icon-btn alarm-del"); x.type = "button";
+    x.innerHTML = svg("i-x"); x.setAttribute("aria-label", "이 알림 삭제"); x.title = "삭제";
+    x.onclick = () => { alarmRows.splice(i, 1); renderAlarms(); };
+    li.append(x);
+    ul.append(li);
+  });
+  if (!alarmRows.length) ul.append(el("li", "alarm-none", "알림 없음"));
+}
+$("#alarm-add").onclick = () => {
+  if (editing?.source === "google" && alarmRows.length >= 5) { toast("구글 일정은 알림을 5개까지 둘 수 있어요"); return; }
+  const used = new Set(alarmRows.filter((r) => !r.custom).map((r) => r.min));
+  const next = ALARM_PRESETS.find(([v]) => !used.has(v));
+  alarmRows.push({ min: next ? next[0] : 0 });
+  renderAlarms();
+  $("#alarm-list").lastChild.querySelector("select")?.focus();
+};
+
+// 반복 (새 일정에서만): 네이버 캘린더 반복 설정과 같은 항목
+const WD_KEYS = ["SU", "MO", "TU", "WE", "TH", "FR", "SA"], WD_KO = "일월화수목금토";
+function repeatStart() { return parseYmd(f.date.value || selected); }
+function resetRepeat() {
+  f.repeat.value = ""; f.repeatInterval.value = 1;
+  f.querySelector("input[name=repeatEnd][value=never]").checked = true;
+  f.repeatUntil.value = ""; f.repeatCount.value = 10;
+  f.querySelector("input[name=repeatMode][value=date]").checked = true;
+  for (const cb of f.querySelectorAll("input[name=repeatDay]")) cb.checked = false;
+  syncRepeat();
+}
+function syncRepeat() {
+  const kind = f.repeat.value, d = repeatStart();
+  $("#repeat-more").hidden = !kind;
+  $("#repeat-unit").textContent = { DAILY: "일", WEEKLY: "주", MONTHLY: "개월", YEARLY: "년" }[kind] || "";
+  $("#repeat-interval-row").hidden = kind === "YEARLY";
+  $("#repeat-days").hidden = kind !== "WEEKLY";
+  if (kind === "WEEKLY" && ![...f.querySelectorAll("input[name=repeatDay]")].some((c) => c.checked)) {
+    f.querySelector(`input[name=repeatDay][value=${WD_KEYS[d.getDay()]}]`).checked = true;
+  }
+  const nth = Math.floor((d.getDate() - 1) / 7) + 1;
+  $("#repeat-modes").hidden = !(kind === "MONTHLY" || kind === "YEARLY");
+  const pre = kind === "YEARLY" ? `${d.getMonth() + 1}월 ` : "";
+  $("#mode-date").textContent = `${pre}${d.getDate()}일`;
+  $("#mode-nth").textContent = `${pre}${nth}번째 ${WD_KO[d.getDay()]}요일`;
+  const end = f.querySelector("input[name=repeatEnd]:checked").value;
+  f.repeatUntil.disabled = end !== "until"; f.repeatCount.disabled = end !== "count";
+  if (end === "until" && !f.repeatUntil.value) f.repeatUntil.value = ymd(addDays(d, kind === "DAILY" ? 30 : 365));
+  $("#repeat-summary").textContent = kind ? repeatSummary() : "";
+}
+function repeatSummary() {
+  const kind = f.repeat.value, d = repeatStart(), n = Number(f.repeatInterval.value) || 1;
+  const mode = f.querySelector("input[name=repeatMode]:checked").value;
+  let what = "";
+  if (kind === "DAILY") what = n > 1 ? `${n}일마다` : "매일";
+  if (kind === "WEEKLY") {
+    const days = [...f.querySelectorAll("input[name=repeatDay]:checked")].map((c) => WD_KO[WD_KEYS.indexOf(c.value)]);
+    what = `${n > 1 ? `${n}주마다` : "매주"} ${days.join(", ")}요일`;
+  }
+  if (kind === "MONTHLY") what = `${n > 1 ? `${n}개월마다` : "매월"} ${mode === "nth" ? $("#mode-nth").textContent : $("#mode-date").textContent}`;
+  if (kind === "YEARLY") what = `매년 ${mode === "nth" ? $("#mode-nth").textContent : $("#mode-date").textContent}`;
+  const time = f.allDay.checked ? "종일" : (() => {
+    const [a, b] = [tfStart.get(), tfEnd.get()].map((v) => v.split(":").map(Number));
+    const lab = ([h, m]) => `${h < 12 ? "오전" : "오후"} ${pad(h % 12 || 12)}:${pad(m)}`;
+    const mins = (b[0] * 60 + b[1]) - (a[0] * 60 + a[1]);
+    return `${lab(a)} - ${lab(b)}` + (mins > 0 ? ` (${mins % 60 ? `${Math.floor(mins / 60) ? Math.floor(mins / 60) + "시간 " : ""}${mins % 60}분` : `${mins / 60}시간`})` : "");
+  })();
+  const end = f.querySelector("input[name=repeatEnd]:checked").value;
+  const from = ymd(d).replaceAll("-", ".");
+  const until = end === "until" && f.repeatUntil.value ? `${f.repeatUntil.value.replaceAll("-", ".")}까지`
+    : end === "count" ? `${f.repeatCount.value}회` : "무한반복";
+  return `${what} | ${time}\n${from} - ${until}`;
+}
+function fillRepeatFromRule(rule) {
+  const p = Object.fromEntries(rule.split(";").map((x) => x.split("=")));
+  if (!["DAILY", "WEEKLY", "MONTHLY", "YEARLY"].includes(p.FREQ)) return;
+  f.repeat.value = p.FREQ;
+  f.repeatInterval.value = p.INTERVAL || 1;
+  for (const cb of f.querySelectorAll("input[name=repeatDay]")) cb.checked = false;
+  if (p.FREQ === "WEEKLY" && p.BYDAY) {
+    for (const d of p.BYDAY.split(",")) { const cb = f.querySelector(`input[name=repeatDay][value=${d.slice(-2)}]`); if (cb) cb.checked = true; }
+  }
+  const nth = p.BYDAY && /^-?\d/.test(p.BYDAY);
+  f.querySelector(`input[name=repeatMode][value=${(p.FREQ === "MONTHLY" || p.FREQ === "YEARLY") && nth ? "nth" : "date"}]`).checked = true;
+  let end = "never";
+  if (p.UNTIL) {
+    const u = p.UNTIL;
+    const dt = u.length === 8 ? new Date(+u.slice(0, 4), +u.slice(4, 6) - 1, +u.slice(6, 8))
+      : new Date(Date.UTC(+u.slice(0, 4), +u.slice(4, 6) - 1, +u.slice(6, 8), +u.slice(9, 11), +u.slice(11, 13)));
+    f.repeatUntil.value = ymd(dt); end = "until";
+  } else if (p.COUNT) { f.repeatCount.value = p.COUNT; end = "count"; }
+  f.querySelector(`input[name=repeatEnd][value=${end}]`).checked = true;
+  syncRepeat();
+}
+const repeatValue = () => (f.repeat.value ? repeatSummary() : "");
+function repeatBody() {
+  if (!f.repeat.value) return {};
+  const b = { repeat: f.repeat.value, repeatInterval: f.repeat.value === "YEARLY" ? 1 : Number(f.repeatInterval.value) || 1,
+    repeatMode: f.querySelector("input[name=repeatMode]:checked").value,
+    repeatDays: [...f.querySelectorAll("input[name=repeatDay]:checked")].map((c) => c.value) };
+  const end = f.querySelector("input[name=repeatEnd]:checked").value;
+  if (end === "until" && f.repeatUntil.value) b.repeatUntil = f.repeatUntil.value;
+  if (end === "count") b.repeatCount = Number(f.repeatCount.value) || 1;
+  return b;
+}
+$("#repeat-field").addEventListener("change", syncRepeat);
+$("#repeat-field").addEventListener("input", () => { $("#repeat-summary").textContent = f.repeat.value ? repeatSummary() : ""; });
+for (const x of [f.date, f.allDay]) x.addEventListener("change", () => { if (f.repeat.value) syncRepeat(); });
+
+function syncFormKind() {
+  const src = f.cal.value.split("\u0000")[0];
+  // 범주는 네이버 일정만. 구글이면 동그라미는 캘린더 색만 보여 준다
+  $("#cat-dot").disabled = src !== "naver" || (editing && !editing.canEdit);
+  if (src !== "naver") formCat = "";
+  fillCategoryChips(formCat);
+  $("#attach-box").hidden = src !== "naver" && !(editing?.attachments?.length);
+  $("#attach-hint").hidden = src !== "naver";
+  $(".times").style.display = f.allDay.checked ? "none" : "";
+}
+
+function renderAttachments() {
+  const ul = $("#attach-list"); ul.innerHTML = "";
+  for (const a of editing?.attachments || []) {
+    const li = el("li");
+    li.insertAdjacentHTML("beforeend", svg("i-file"));
+    if (editing.source === "google" && a.url) {
+      const link = el("a", null, a.name); link.href = a.url; link.target = "_blank"; link.rel = "noopener";
+      li.append(link);
+    } else {
+      li.append(el("span", "fname", a.name));   // 네이버 첨부 주소는 네이버에 로그인한 화면에서만 열린다
+    }
+    if (a.size) li.append(el("span", "size", fmtSize(a.size)));
+    ul.append(li);
+  }
+  const naverAtt = editing?.source === "naver" && editing.attachments?.length;
+  $("#attach-open").hidden = !naverAtt;
+}
+const fmtSize = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)}MB` : `${Math.max(1, Math.round(n / 1024))}KB`);
+
+function formValues() {
+  return {
+    title: f.title.value, date: f.date.value, endDate: f.endDate.value, allDay: f.allDay.checked,
+    startTime: tfStart.get(), endTime: tfEnd.get(), location: f.location.value, memo: f.memo.value,
+    cat: catValue(), cal: f.cal.value, alarms: alarmMinutes().join(","), repeat: repeatValue(),
+  };
+}
+const isDirty = () => original && JSON.stringify(formValues()) !== JSON.stringify(original);
+
+function openAdd(day) {
+  editing = null;
+  f.reset();
+  $("#dlg-kicker").textContent = "새 일정";
+  $("#dlg-note").hidden = true;
+  $("#open-origin").hidden = true;
+  alarmRows = [{ min: 0 }]; renderAlarms();
+  resetRepeat(); $("#repeat-field").hidden = false;
+  $("#delete").hidden = true;
+  f.date.value = day || selected; f.endDate.value = f.date.value;
+  // 오늘이면 다음 정시, 아니면 오전 9시
+  const now = new Date();
+  const startH = f.date.value === ymd(now) ? Math.min(now.getHours() + 1, 23) : 9;
+  tfStart.set(`${pad(startH)}:00`); tfEnd.set(`${pad(Math.min(startH + 1, 23))}:${startH === 23 ? "59" : "00"}`);
+  rememberTimes();
+  fillCalendarSelect(null); fillCategoryChips("");
+  setFormEnabled(true);
+  syncFormKind(); renderAttachments();
+  original = formValues();
+  $("#form-err").textContent = "";
+  $("#dlg").showModal();
+  f.title.focus();
+}
+
+async function openEdit(ev) {
+  editing = ev;
+  f.reset();
+  let series = null;
+  if (ev.recurring) {
+    try { series = await api(`/api/series?id=${encodeURIComponent(ev.id)}`); }
+    catch (err) { toast("반복 일정 정보를 못 받았습니다: " + err.message); }
+  }
+  editing.series = series;
+  $("#dlg-kicker").textContent = `${ev.source === "naver" ? "네이버" : "구글"} · ${ev.calendarName}`;
+  f.title.value = ev.title;
+  fillCalendarSelect(ev);
+  fillCategoryChips(ev.category || "");
+  const when = series || ev;
+  f.allDay.checked = when.allDay;
+  if (when.allDay) {
+    f.date.value = when.start.slice(0, 10);
+    f.endDate.value = ymd(addDays(parseYmd(when.end.slice(0, 10)), -1));
+    tfStart.set("09:00"); tfEnd.set("10:00");
+  } else {
+    const s = new Date(when.start), e = new Date(when.end);
+    f.date.value = ymd(s); f.endDate.value = ymd(e);
+    tfStart.set(hm(s)); tfEnd.set(hm(e));
+  }
+  rememberTimes();
+  f.location.value = ev.location || "";
+  f.memo.value = ev.memo || "";
+  setAlarmRows(ev.alarms || []);
+  $("#repeat-field").hidden = false;
+  resetRepeat();
+  if (series?.rrule) fillRepeatFromRule(series.rrule);
+  $("#delete").hidden = !ev.canDelete;
+  const note = $("#dlg-note");
+  if (!ev.canEdit) {
+    note.hidden = false;
+    note.textContent = ev.source === "naver" ? "반복 일정은 네이버 캘린더에서 바꿔 주세요. 여기서는 보기만 됩니다" : "읽기 전용 캘린더라 보기만 됩니다";
+  } else if (series) {
+    note.hidden = false;
+    note.textContent = `반복 일정입니다. 여기서 고치면 반복 전체(첫 일정 ${f.date.value.replaceAll("-", ".")})가 바뀝니다`;
+  } else if (ev.source === "google" && ev.memo) {
+    note.hidden = false;
+    note.textContent = "구글 메모를 고치면 굵은 글씨 같은 서식은 사라지고 글자만 저장됩니다";
+  } else note.hidden = true;
+  const origin = $("#open-origin");
+  origin.hidden = !ev.link; if (ev.link) origin.href = ev.link;
+  setFormEnabled(ev.canEdit);
+  syncFormKind(); renderAttachments();
+  original = formValues();
+  $("#form-err").textContent = "";
+  $("#dlg").showModal();
+}
+
+function setFormEnabled(on) {
+  for (const x of f.querySelectorAll("input, select, textarea, .ampm, #alarm-list button, #alarm-add, #memo-wide")) if (x.name !== "cal") x.disabled = !on;
+  $("#save-top").hidden = !on;
+  f.cal.disabled = !on;
+  $("#save").hidden = !on;
+}
+
+f.allDay.onchange = syncFormKind;
+f.cal.onchange = syncFormKind;
+
+// 닫기: 닫기 버튼, X, Esc, 바깥 클릭. 고친 내용이 있으면 버릴지 묻는다
+function requestClose(dlg, dirty) {
+  if (dirty && !confirm("고친 내용을 저장하지 않고 닫을까요?")) return false;
+  dlg.close();
+  return true;
+}
+function closableDialog(dlg, dirtyFn = () => false) {
+  let downOnBackdrop = false;
+  dlg.addEventListener("mousedown", (e) => { downOnBackdrop = e.target === dlg; });
+  dlg.addEventListener("click", (e) => {
+    if (e.target === dlg && downOnBackdrop) requestClose(dlg, dirtyFn());
+  });
+  dlg.addEventListener("cancel", (e) => {   // Esc
+    e.preventDefault();
+    requestClose(dlg, dirtyFn());
+  });
+}
+closableDialog($("#dlg"), isDirty);
+closableDialog($("#search-dlg"));
+$("#cancel").onclick = () => requestClose($("#dlg"), isDirty());
+$("#save-top").onclick = () => f.requestSubmit();
+$("#toast-x").onclick = () => { $("#toast").hidden = true; clearTimeout(toast._t); };
+$("#cancel-x").onclick = () => requestClose($("#dlg"), isDirty());
+// 삭제: 확인 창(반복 일정이면 '이 날짜만' / '반복 전체'), 지우기 전 백업 → 되돌리기
+function askDelete(ev) {
+  const d = $("#confirm-dlg");
+  $("#confirm-title").textContent = `'${ev.title}' 일정을 삭제할까요?`;
+  $("#confirm-body").textContent = (ev.source === "naver" ? "네이버" : "구글") + " 캘린더에서도 지워집니다. 바로 뒤에 나오는 '되돌리기'로 복구할 수 있어요";
+  $("#confirm-this").textContent = ev.recurring ? "이 날짜만 삭제" : "삭제";
+  $("#confirm-all").hidden = !ev.recurring;
+  return new Promise((resolve) => {
+    const done = (v) => { d.close(); resolve(v); };
+    $("#confirm-this").onclick = () => done("this");
+    $("#confirm-all").onclick = () => done("all");
+    $("#confirm-cancel").onclick = () => done(null);
+    d.oncancel = (e) => { e.preventDefault(); done(null); };
+    d.onclick = (e) => { if (e.target === d) done(null); };
+    d.showModal();
+    $("#confirm-cancel").focus();
+  });
+}
+$("#delete").onclick = async () => {
+  if (!editing) return;
+  const scope = await askDelete(editing);
+  if (!scope) return;
+  try {
+    const r = await api(`/api/events?id=${encodeURIComponent(editing.id)}&scope=${scope}`, { method: "DELETE" });
+    original = null; $("#dlg").close();
+    invalidateMonths();
+    await loadEvents();
+    toast("삭제했습니다", { action: "되돌리기", onAction: async () => {
+      try { await api("/api/events/restore", { method: "POST", body: JSON.stringify({ token: r.token }) }); toast("되돌렸습니다"); invalidateMonths(); loadEvents(); }
+      catch (err) { toast("되돌리기 실패: " + err.message); }
+    } });
+  } catch (err) { $("#form-err").textContent = "삭제 실패: " + err.message; }
+};
+
+// 메모 넓게 보기: 큰 창에서 보고 고친 뒤 '적용'
+$("#memo-wide").onclick = () => {
+  const d = $("#memo-dlg"), ta = $("#memo-big");
+  ta.value = f.memo.value; ta.readOnly = f.memo.disabled;
+  $("#memo-apply").hidden = f.memo.disabled;
+  $("#memo-title").textContent = f.title.value || "메모";
+  d.showModal(); ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length);
+};
+// 오른쪽 목록에서 메모를 누르면: 메모 창만 열고, 고치면 그 일정에 바로 저장
+let memoEvent = null;
+function openMemoFor(ev) {
+  memoEvent = ev;
+  const d = $("#memo-dlg"), ta = $("#memo-big");
+  ta.value = ev.memo || ""; ta.readOnly = !ev.canEdit;
+  $("#memo-apply").hidden = !ev.canEdit; $("#memo-apply").textContent = "저장";
+  $("#memo-title").textContent = ev.title;
+  d.showModal(); ta.focus(); ta.setSelectionRange(0, 0); ta.scrollTop = 0;
+}
+$("#memo-dlg").addEventListener("close", () => { memoEvent = null; $("#memo-apply").textContent = "적용"; });
+$("#memo-apply").onclick = async () => {
+  if (!memoEvent) { f.memo.value = $("#memo-big").value; $("#memo-dlg").close(); return; }
+  const ev = memoEvent, memo = $("#memo-big").value;
+  if (memo === (ev.memo || "")) { $("#memo-dlg").close(); return; }
+  if (ev.source === "google" && !confirm("구글 메모를 고치면 굵은 글씨 같은 서식은 사라지고 글자만 저장됩니다. 저장할까요?")) return;
+  $("#memo-apply").disabled = true;
+  try {
+    await api(`/api/events?id=${encodeURIComponent(ev.id)}`, { method: "PATCH", body: JSON.stringify({ memo, ...(ev.recurring ? { series: true } : {}) }) });
+    $("#memo-dlg").close(); toast("메모를 저장했습니다");
+    invalidateMonths(); loadEvents();
+  } catch (err) { toast("메모 저장 실패: " + err.message); }
+  finally { $("#memo-apply").disabled = false; }
+};
+$("#memo-close").onclick = () => $("#memo-dlg").close();
+closableDialog($("#memo-dlg"), () => !$("#memo-big").readOnly && $("#memo-big").value !== (memoEvent ? memoEvent.memo || "" : f.memo.value));
+$("#memo-big").addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); $("#memo-apply").click(); } });
+
+$("#attach-open").onclick = () => window.open("https://calendar.naver.com/", "_blank", "noopener");
+// 제목이나 메모에서 Ctrl+Enter 로 저장
+f.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); f.requestSubmit(); } });
+
+f.onsubmit = async (e) => {
+  e.preventDefault();
+  const v = formValues();
+  if (!v.allDay && (v.endDate || v.date) === v.date && tfStart.toMin(v.endTime) <= tfStart.toMin(v.startTime)) {
+    $("#form-err").textContent = "종료 시간이 시작 시간보다 늦어야 합니다";
+    return;
+  }
+  if (alarmRows.some((r) => rowMinutes(r) < 0)) {
+    $("#form-err").textContent = "직접 입력한 알림 시각이 일정 시작보다 늦어요";
+    return;
+  }
+  const [source, calendarId] = f.cal.value.split("\u0000");
+  const cat = v.cat ? { color: v.cat } : null;   // 범주 ID 는 서버가 그 캘린더에서 찾아 넣는다
+  $("#save").disabled = true;
+  try {
+    if (!editing) {
+      await api("/api/events", { method: "POST", body: JSON.stringify({
+        source, calendarId, title: v.title, date: v.date, endDate: v.endDate || null, allDay: v.allDay,
+        startTime: v.startTime, endTime: v.endTime, location: v.location, memo: v.memo,
+        alarms: alarmMinutes(), ...repeatBody(),
+        category: source === "naver" ? cat : null,
+      }) });
+      store.set("lastCal", f.cal.value);
+      toast(`${source === "naver" ? "네이버" : "구글"}에 추가했습니다`);
+    } else {
+      const body = {};
+      if (v.title !== original.title) body.title = v.title;
+      if (v.location !== original.location) body.location = v.location;
+      if (v.memo !== original.memo) body.memo = v.memo;
+      if (["date", "endDate", "allDay", "startTime", "endTime"].some((k) => v[k] !== original[k])) {
+        Object.assign(body, { date: v.date, endDate: v.endDate || null, allDay: v.allDay, startTime: v.startTime, endTime: v.endTime });
+      }
+      if (v.cat !== original.cat) { body.setCategory = true; body.category = cat; }
+      if (v.alarms !== original.alarms) body.alarms = alarmMinutes();
+      if (editing.series) body.series = true;
+      if (v.repeat !== original.repeat) {
+        body.setRepeat = true;
+        Object.assign(body, repeatBody(), { date: v.date, endDate: v.endDate || null, allDay: v.allDay, startTime: v.startTime, endTime: v.endTime });
+        if (!f.repeat.value) body.repeat = null;
+      }
+      if (v.cal !== original.cal) {
+        // 다른 캘린더로 옮기기. 네이버↔구글이면 새로 만들어야 해서 내용을 모두 보낸다
+        body.moveTo = `${source}|${calendarId}`;
+        if (source !== editing.source) Object.assign(body, {
+          title: v.title, date: v.date, endDate: v.endDate || null, allDay: v.allDay, startTime: v.startTime,
+          endTime: v.endTime, location: v.location, memo: v.memo, alarms: alarmMinutes(), category: source === "naver" ? cat : null,
+        });
+      }
+      if (!Object.keys(body).length) { $("#dlg").close(); return; }
+      if (body.moveTo && source !== editing.source && !confirm(`${source === "naver" ? "네이버" : "구글"} 캘린더로 옮기면 새 일정으로 만들고 원래 일정은 지웁니다. 완료 표시·첨부처럼 옮겨지지 않는 정보가 있을 수 있어요. 옮길까요?`)) return;
+      await api(`/api/events?id=${encodeURIComponent(editing.id)}`, { method: "PATCH", body: JSON.stringify(body) });
+      toast(body.moveTo ? "다른 캘린더로 옮겼습니다" : "저장했습니다");
+    }
+    original = null;
+    $("#dlg").close();
+    selected = v.date;
+    const nd = parseYmd(v.date);
+    if (nd.getMonth() !== view.getMonth() || nd.getFullYear() !== view.getFullYear()) { view = nd; view.setDate(1); }
+    invalidateMonths();
+    await loadEvents();
+    if (cat && !categories.some((c) => c.color === cat.color)) loadCalendars();
+  } catch (err) { $("#form-err").textContent = err.message; }
+  finally { $("#save").disabled = false; }
+};
+
+// ---------- 검색 ----------
+const sf = $("#search-form");
+function buildSearchCals() {
+  const box = $("#search-cals"); box.innerHTML = "";
+  const chosen = new Set(store.get("searchCals", calendars.map((c) => c.source + "|" + c.id)));
+  for (const c of calendars) {
+    const key = c.source + "|" + c.id;
+    const l = el("label", "chip-check"); l.style.setProperty("--c", calColors[key] || c.color);
+    const cb = document.createElement("input"); cb.type = "checkbox"; cb.name = "cal"; cb.value = key; cb.checked = chosen.has(key);
+    l.append(cb, `${c.source === "naver" ? "네이버" : "구글"} ${c.name}`);
+    box.append(l);
+  }
+}
+$("#open-search").onclick = () => {
+  buildSearchCals();
+  $("#search-dlg").showModal();
+  sf.q.focus(); sf.q.select();
+};
+$("#search-x").onclick = () => $("#search-dlg").close();
+sf.onsubmit = async (e) => {
+  e.preventDefault();
+  const fields = [...sf.querySelectorAll("input[name=f]:checked")].map((x) => x.value);
+  const cals = [...sf.querySelectorAll("input[name=cal]:checked")].map((x) => x.value);
+  store.set("searchCals", cals);
+  const q = sf.q.value.trim();
+  if (!q && !sf.from.value && !sf.to.value) { $("#search-meta").textContent = "검색어나 기간을 넣어 주세요"; return; }
+  if (q && !fields.length) { $("#search-meta").textContent = "찾을 곳을 하나 이상 고르세요"; return; }
+  const params = new URLSearchParams({ q, fields: fields.join(","), cals: cals.join(",") });
+  if (sf.from.value) params.set("start", sf.from.value);
+  if (sf.to.value) params.set("end", sf.to.value);
+  $("#search-meta").textContent = "찾는 중";
+  $("#results").innerHTML = "";
+  try {
+    const r = await api(`/api/search?${params}`);
+    const list = r.events;
+    $("#search-meta").textContent = `${list.length}건` + (list.length >= 400 ? " (최근 400건까지)" : "") + (r.errors.length ? ` · ${r.errors.join(" / ")}` : "");
+    for (const ev of list) {
+      const li = agendaItem(ev, { showDate: true });
+      li.querySelector(".item").onclick = () => {
+        const d = ev.allDay ? parseYmd(ev.start) : new Date(ev.start);
+        view = new Date(d.getFullYear(), d.getMonth(), 1); selected = ymd(d);
+        $("#search-dlg").close();
+        loadEvents().then(() => openEdit(ev));
+      };
+      $("#results").append(li);
+    }
+  } catch (err) { $("#search-meta").textContent = "검색 실패: " + err.message; }
+};
+
+// ---------- 알림: 일정마다 정해 둔 알림 시각에, 브라우저 팝업 창으로 ----------
+// 팝업 창(alarm.html)과는 localStorage 로 주고받는다: alarmQueue(띄울 알림), snoozes(10분 뒤 다시)
+const notified = new Set(store.get("notified", []));
+const alarmText = (a) => `${a.allDay ? "종일" : a.time + " 시작"} · ${a.calendar}`;
+
+function fireAlarm(a) {
+  const queue = store.get("alarmQueue", []).filter((x) => x.key !== a.key);
+  queue.push(a);
+  store.set("alarmQueue", queue);
+  const w = 400, h = Math.min(520, 180 + queue.length * 96);
+  const win = window.open("/static/alarm.html", "calendar-alarm",
+    `popup=yes,width=${w},height=${h},left=${screen.availWidth - w - 24},top=${screen.availHeight - h - 48}`);
+  if (win) { win.focus?.(); return; }
+  // 팝업이 막혀 있으면: 이 화면 안 카드 + 윈도우 알림
+  renderAlarmCards();
+  if ("Notification" in window && Notification.permission === "granted") {
+    new Notification(a.title, { body: alarmText(a), tag: a.key, requireInteraction: true });
+  }
+  if (!store.get("popupHintShown", false)) {
+    toast("알림 팝업이 막혀 있어요. 주소창 오른쪽의 팝업 차단 표시를 눌러 이 사이트를 허용해 주세요", { ms: 10000 });
+    store.set("popupHintShown", true);
+  }
+}
+
+function renderAlarmCards() {
+  const box = $("#alarm-cards"); box.innerHTML = "";
+  for (const a of store.get("alarmQueue", [])) {
+    const card = el("div", "alarm-card");
+    card.style.setProperty("--c", a.color || "var(--accent)");
+    card.append(el("div", "alarm-title", a.title), el("div", "alarm-meta", alarmText(a)));
+    const row = el("div", "alarm-actions");
+    const snooze = el("button", "btn ghost small", "10분 뒤 다시 알림"); snooze.type = "button";
+    const ok = el("button", "btn primary small", "확인"); ok.type = "button";
+    snooze.onclick = () => snoozeAlarm(a.key, 10);
+    ok.onclick = () => dismissAlarm(a.key);
+    row.append(snooze, ok); card.append(row);
+    box.append(card);
+  }
+}
+function dismissAlarm(key) {
+  store.set("alarmQueue", store.get("alarmQueue", []).filter((x) => x.key !== key));
+  renderAlarmCards();
+}
+function snoozeAlarm(key, min) {
+  const a = store.get("alarmQueue", []).find((x) => x.key === key);
+  if (a) store.set("snoozes", [...store.get("snoozes", []), { ...a, key: `${a.key}|z${Date.now()}`, at: Date.now() + min * 60000 }]);
+  dismissAlarm(key);
+}
+addEventListener("storage", (e) => { if (e.key === "alarmQueue") renderAlarmCards(); });
+
+async function checkNotify() {
+  const want = { naver: $("#notify-naver").checked, google: $("#notify-google").checked };
+  const now = new Date();
+  // 다시 알림
+  const snoozes = store.get("snoozes", []);
+  const due = snoozes.filter((s) => s.at <= now.getTime());
+  if (due.length) {
+    store.set("snoozes", snoozes.filter((s) => s.at > now.getTime()));
+    for (const a of due) fireAlarm(a);
+  }
+  if (!want.naver && !want.google) return;
+  let list;
+  try { list = (await api(`/api/events?start=${ymd(addDays(now, -1))}&end=${ymd(addDays(now, 9))}`)).events; } catch { return; }
+  for (const ev of list) {
+    if (!want[ev.source] || ev.done || isHidden(ev) || !ev.alarms?.length) continue;
+    const start = ev.allDay ? parseYmd(ev.start) : new Date(ev.start);
+    for (const m of ev.alarms) {
+      const at = start.getTime() - m * 60000;
+      const late = now.getTime() - at;
+      const key = `${ev.id}|${ev.start}|${m}`;
+      if (late >= 0 && late < 5 * 60000 && !notified.has(key)) {
+        notified.add(key);
+        fireAlarm({
+          key, title: ev.title, time: hm(start), allDay: ev.allDay, calendar: ev.calendarName, color: colorOf(ev),
+          when: m === 0 ? "지금" : alarmLabel(m), date: ymd(start),
+        });
+      }
+    }
+  }
+  store.set("notified", [...notified].slice(-500));
+}
+function notifyToggle(input, key) {
+  store.set(key, input.checked);
+  if (input.checked) {
+    // 팝업 허용을 미리 확인: 사용자가 누른 순간에는 팝업이 열린다
+    const test = window.open("", "calendar-alarm", "popup=yes,width=10,height=10");
+    if (test) test.close(); else toast("알림 팝업이 막혀 있어요. 주소창 오른쪽의 팝업 차단 표시를 눌러 이 사이트를 허용해 주세요", { ms: 10000 });
+    if ("Notification" in window && Notification.permission === "default") Notification.requestPermission();
+  }
+  checkNotify();
+}
+$("#notify-naver").checked = store.get("notifyNaver", false);
+$("#notify-google").checked = store.get("notifyGoogle", store.get("notify", false));
+$("#notify-naver").onchange = () => notifyToggle($("#notify-naver"), "notifyNaver");
+$("#notify-google").onchange = () => notifyToggle($("#notify-google"), "notifyGoogle");
+renderAlarmCards();
+
+// ---------- 시작 ----------
+$("#hide-done").checked = store.get("hideDone", false);
+$("#hide-done").onchange = () => { store.set("hideDone", $("#hide-done").checked); indexByDay(); render(); };
+$("#done-last").checked = store.get("doneLast", true);
+$("#span-multi").checked = store.get("spanMulti", false);
+$("#span-multi").onchange = () => { store.set("spanMulti", $("#span-multi").checked); render(); };
+$("#done-last").onchange = () => { store.set("doneLast", $("#done-last").checked); render(); };
+$("#prev").onclick = () => { view.setMonth(view.getMonth() - 1); loadEvents({ fresh: false }); };
+$("#next").onclick = () => { view.setMonth(view.getMonth() + 1); loadEvents({ fresh: false }); };
+$("#today").onclick = () => { view = new Date(); view.setDate(1); selected = ymd(new Date()); loadEvents({ fresh: false }); };
+$("#add").onclick = () => openAdd();
+$("#day-add").onclick = () => openAdd(selected);
+// 키보드: 달력에서 ←/→ 이전·다음 달, T 오늘, N 새 일정 (입력 칸·창이 열려 있지 않을 때)
+document.addEventListener("keydown", (e) => {
+  if (e.ctrlKey || e.metaKey || e.altKey || document.querySelector("dialog[open]")) return;
+  if (e.target.closest("input, textarea, select, [contenteditable]")) return;
+  if (e.key === "ArrowLeft") $("#prev").click();
+  else if (e.key === "ArrowRight") $("#next").click();
+  else if (e.key === "t" || e.key === "T") $("#today").click();
+  else if (e.key === "n" || e.key === "N") { e.preventDefault(); openAdd(selected); }
+});
+$("#resync").onclick = async () => { await api("/api/naver/sync", { method: "POST" }); refreshStatus(); };
+document.addEventListener("visibilitychange", () => { if (!document.hidden) loadEvents(); });
+
+$("#settings-export").onclick = () => {
+  const body = {};
+  for (const k of SETTING_KEYS) { const v = store.get(k, undefined); if (v !== undefined) body[k] = v; }
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(body, null, 1)], { type: "application/json" }));
+  a.download = `캘린더-설정-${ymd(new Date())}.json`; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+};
+$("#settings-import").onchange = async (e) => {
+  const file = e.target.files[0]; e.target.value = "";
+  if (!file) return;
+  try {
+    const body = JSON.parse(await file.text());
+    for (const k of SETTING_KEYS) if (k in body) localStorage.setItem(k, JSON.stringify(body[k]));
+    saveSettingsSoon();
+    toast("설정을 가져왔습니다. 화면을 새로 고칩니다");
+    setTimeout(() => location.reload(), 900);
+  } catch { toast("설정 파일을 읽지 못했습니다"); }
+};
+
+// 오른쪽 날짜 패널 폭: 왼쪽 가장자리를 끌어서 조절 (두 번 누르면 기본값), 환경설정에 저장
+const DAY_W = { min: 220, max: 640, def: 264 };
+function setDayWidth(w, save = true) {
+  w = Math.round(Math.min(DAY_W.max, Math.max(DAY_W.min, w)));
+  document.documentElement.style.setProperty("--day-w", `${w}px`);
+  $("#day-resize").setAttribute("aria-valuenow", String(w));
+  if (save) store.set("dayWidth", w);
+}
+setDayWidth(store.get("dayWidth", DAY_W.def), false);
+(() => {
+  const h = $("#day-resize");
+  h.addEventListener("pointerdown", (e) => {
+    e.preventDefault(); h.setPointerCapture(e.pointerId); document.body.classList.add("resizing");
+    const startX = e.clientX, startW = $(".day").getBoundingClientRect().width;
+    const move = (ev) => setDayWidth(startW + (startX - ev.clientX), false);
+    const up = () => {
+      h.removeEventListener("pointermove", move); h.removeEventListener("pointerup", up);
+      document.body.classList.remove("resizing");
+      setDayWidth($(".day").getBoundingClientRect().width);
+    };
+    h.addEventListener("pointermove", move); h.addEventListener("pointerup", up);
+  });
+  h.addEventListener("dblclick", () => setDayWidth(DAY_W.def));
+  h.addEventListener("keydown", (e) => {
+    const cur = $(".day").getBoundingClientRect().width;
+    if (e.key === "ArrowLeft") { e.preventDefault(); setDayWidth(cur + 16); }
+    if (e.key === "ArrowRight") { e.preventDefault(); setDayWidth(cur - 16); }
+  });
+})();
+
+buildSwatches();
+applyTheme();
+saveSettingsSoon();   // 이 PC 의 현재 설정을 서버에도 한 번 남긴다
+(async () => {
+  render();
+  await refreshStatus();
+  await loadCalendars();
+  await loadEvents();
+  setInterval(refreshStatus, 3000);
+  setInterval(loadEvents, 2 * 60 * 1000);   // 구글은 저장소 없이 바로 가져오므로 2분마다 새로
+  // 서버에 '보고 있음' 알리기: 탭을 닫으면 서버가 스스로 꺼진다 ('캘린더 켜기.pyw' 로 켰을 때)
+  const beat = () => fetch("/api/heartbeat", { method: "POST" }).catch(() => {});
+  beat(); setInterval(beat, 20 * 1000);
+  addEventListener("pagehide", () => navigator.sendBeacon("/api/bye"));
+  setInterval(checkNotify, 30 * 1000);
+  checkNotify();
+})();
