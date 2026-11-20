@@ -1,0 +1,318 @@
+"""구글 캘린더 (Calendar API, OAuth).
+
+- credentials.json : Google Cloud 콘솔에서 받은 'OAuth 클라이언트 ID (데스크톱 앱)' 파일. 사용자가 직접 넣는다.
+- token.json       : 최초 로그인 후 자동 생성.
+완료 표시는 구글에 쓰지 않고 로컬 DB(google_done)에만 저장한다 → 팀원에게 보이지 않음.
+기존 구글 일정은 수정/삭제하지 않는다. 쓰기는 새 일정 추가뿐.
+"""
+import html
+import re
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date, datetime, timedelta
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from google.auth.transport.requests import Request
+from google.oauth2.credentials import Credentials
+from google_auth_oauthlib.flow import InstalledAppFlow
+from googleapiclient.discovery import build
+
+KST = ZoneInfo("Asia/Seoul")
+SCOPES = [
+    "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
+    "https://www.googleapis.com/auth/calendar.events",
+]
+
+
+def html_to_text(s: str) -> str:
+    """구글 일정 설명은 HTML 이라 글자만 남긴다 (줄바꿈 유지)."""
+    if not s:
+        return ""
+    s = re.sub(r"(?i)<br\s*/?>", "\n", s)
+    s = re.sub(r"(?i)</(p|div|li|h\d)>", "\n", s)
+    s = re.sub(r"(?i)<li[^>]*>", "• ", s)
+    s = re.sub(r"<[^>]+>", "", s)
+    s = html.unescape(s).replace("\xa0", " ")
+    return re.sub(r"\n{3,}", "\n\n", s).strip()
+
+
+class Google:
+    def __init__(self, root: Path, store):
+        self.cred_file = root / "credentials.json"
+        self.token_file = root / "data" / "token.json"
+        self.store = store
+        self.status = {"state": "disconnected", "error": None}
+        self._lock = threading.Lock()
+        self._creds = None
+        self._cals_cache = (0.0, [])
+        if self.token_file.exists():
+            try:
+                self._creds = Credentials.from_authorized_user_file(str(self.token_file), SCOPES)
+                self.status["state"] = "connected"
+            except Exception as e:
+                self.status.update(state="error", error=str(e))
+        elif not self.cred_file.exists():
+            self.status["state"] = "no_credentials"
+
+    def _service(self):
+        with self._lock:
+            c = self._creds
+            if c is None:
+                raise RuntimeError("구글이 연결되지 않았습니다.")
+            if not c.valid and c.expired and c.refresh_token:
+                c.refresh(Request())
+                self.token_file.write_text(c.to_json(), encoding="utf-8")
+        return build("calendar", "v3", credentials=c, cache_discovery=False)
+
+    def connect(self):
+        """브라우저를 열어 구글 로그인 → token.json 저장. 백그라운드 스레드에서 호출."""
+        if not self.cred_file.exists():
+            self.status.update(state="no_credentials", error=None)
+            return
+        try:
+            self.status.update(state="connecting", error=None)
+            flow = InstalledAppFlow.from_client_secrets_file(str(self.cred_file), SCOPES)
+            creds = flow.run_local_server(port=0, open_browser=True, prompt="consent",
+                                          success_message="연결되었습니다. 이 창을 닫고 대시보드로 돌아가세요.")
+            self.token_file.parent.mkdir(parents=True, exist_ok=True)
+            self.token_file.write_text(creds.to_json(), encoding="utf-8")
+            with self._lock:
+                self._creds = creds
+            self._cals_cache = (0.0, [])
+            self.status.update(state="connected", error=None)
+        except Exception as e:
+            self.status.update(state="error", error=f"{type(e).__name__}: {e}")
+
+    def calendars(self):
+        if self._creds is None:
+            return []
+        ts, cached = self._cals_cache
+        if cached and datetime.now().timestamp() - ts < 600:
+            return cached
+        items, token = [], None
+        svc = self._service()
+        while True:
+            r = svc.calendarList().list(pageToken=token).execute()
+            items += r.get("items", [])
+            token = r.get("nextPageToken")
+            if not token:
+                break
+        # 공휴일 캘린더는 날짜 칸에 직접 표시하므로 일정 목록에서는 뺀다
+        items = [c for c in items if "#holiday@group.v.calendar.google.com" not in c["id"]]
+        cals = [{
+            "id": c["id"],
+            "name": c.get("summaryOverride") or c.get("summary", c["id"]),
+            "color": c.get("backgroundColor", "#4285f4"),
+            "writable": c.get("accessRole") in ("owner", "writer"),
+            "primary": c.get("primary", False),
+            "defaultAlarms": sorted({r["minutes"] for r in c.get("defaultReminders", []) if r.get("method") == "popup"}),
+        } for c in items]
+        self._cals_cache = (datetime.now().timestamp(), cals)
+        return cals
+
+    def _ev_json(self, c, ev, done):
+        allday = "date" in ev["start"]
+        key = f"{c['id']}|{ev['id']}"
+        rem = ev.get("reminders", {})
+        alarms = c["defaultAlarms"] if rem.get("useDefault", True) else sorted(
+            {r["minutes"] for r in rem.get("overrides", []) if r.get("method") == "popup"})
+        return {
+            "id": "google|" + key,
+            "source": "google",
+            "calendarId": c["id"],
+            "calendarName": c["name"],
+            "color": c["color"],
+            "category": None,
+            "title": ev.get("summary", "(제목 없음)"),
+            "location": ev.get("location", ""),
+            "start": ev["start"].get("date") or ev["start"].get("dateTime"),
+            "end": ev["end"].get("date") or ev["end"].get("dateTime"),
+            "allDay": allday,
+            "done": key in done,
+            "canToggle": True,
+            "canEdit": c["writable"],
+            "canDelete": c["writable"],   # 반복 일정이면 이 회차만 지워진다
+            "recurring": bool(ev.get("recurringEventId")),
+            "link": ev.get("htmlLink"),
+            "alarms": alarms,
+            "memo": html_to_text(ev.get("description", "")),
+            "attachments": [{"index": i, "name": a.get("title", "첨부"), "url": a.get("fileUrl")}
+                            for i, a in enumerate(ev.get("attachments", []))],
+        }
+
+    def _list(self, c, **kw):
+        svc = self._service()
+        token = None
+        while True:
+            r = svc.events().list(calendarId=c["id"], singleEvents=True, orderBy="startTime", maxResults=2500,
+                                  pageToken=token, **kw).execute()
+            for ev in r.get("items", []):
+                if ev.get("status") != "cancelled":
+                    yield ev
+            token = r.get("nextPageToken")
+            if not token:
+                break
+
+    _cache: dict = {}          # (기간) -> (받은 시각, 원본 목록)  짧게만 쓴다
+    CACHE_SEC = 60
+
+    def invalidate(self):
+        self._cache.clear()
+
+    def events(self, start: datetime, end: datetime, calendar_ids: set[str] | None = None, fresh: bool = False):
+        if self._creds is None:
+            return []
+        done = {r["key"] for r in self.store.q("SELECT key FROM google_done")}
+        cals = [c for c in self.calendars() if calendar_ids is None or c["id"] in calendar_ids]
+        key = (start.isoformat(), end.isoformat())
+        hit = self._cache.get(key)
+        if hit and not fresh and time.time() - hit[0] < self.CACHE_SEC:
+            raw = hit[1]
+        else:
+            def one(c):   # 캘린더마다 따로 (서비스 객체는 스레드마다 새로)
+                return [(c, ev) for ev in self._list(c, timeMin=start.isoformat(), timeMax=end.isoformat())]
+            with ThreadPoolExecutor(max_workers=6) as ex:
+                raw = [x for part in ex.map(one, cals) for x in part]
+            self._cache[key] = (time.time(), raw)
+            if len(self._cache) > 24:
+                self._cache.pop(next(iter(self._cache)))
+        return [self._ev_json(c, ev, done) for c, ev in raw if calendar_ids is None or c["id"] in calendar_ids]
+
+    def search(self, q: str, fields: set[str], start: datetime, end: datetime, calendar_ids: set[str] | None,
+               limit: int = 300):
+        if self._creds is None:
+            return []
+        done = {r["key"] for r in self.store.q("SELECT key FROM google_done")}
+        out = []
+        for c in self.calendars():
+            if calendar_ids is not None and c["id"] not in calendar_ids:
+                continue
+            kw = {"timeMin": start.isoformat(), "timeMax": end.isoformat()}
+            if q:
+                kw["q"] = q
+            for ev in self._list(c, **kw):
+                j = self._ev_json(c, ev, done)
+                if q:
+                    hay = {"title": j["title"], "memo": j["memo"], "location": j["location"]}
+                    if not any(q.lower() in hay[f].lower() for f in fields if f in hay):
+                        continue
+                out.append(j)
+                if len(out) >= limit:
+                    return out
+        return out
+
+    def set_done(self, key: str, done: bool):
+        if done:
+            self.store.x("INSERT OR IGNORE INTO google_done(key) VALUES(?)", (key,))
+        else:
+            self.store.x("DELETE FROM google_done WHERE key=?", (key,))
+        return True
+
+    @staticmethod
+    def _time_body(start, end, all_day):
+        if all_day:
+            return {"start": {"date": start.isoformat()}, "end": {"date": end.isoformat()}}
+        return {"start": {"dateTime": start.isoformat(), "timeZone": "Asia/Seoul"},
+                "end": {"dateTime": end.isoformat(), "timeZone": "Asia/Seoul"}}
+
+    @staticmethod
+    def _reminders(alarms):
+        mins = sorted({int(m) for m in alarms if int(m) >= 0})[:5]   # 구글은 알림 5개까지
+        return {"useDefault": False, "overrides": [{"method": "popup", "minutes": m} for m in mins]}
+
+    def create(self, cal_id: str, title: str, start, end, all_day: bool, location: str = "",
+               alarms: list[int] | None = None, memo: str = "", rrule: str | None = None):
+        cal = next((c for c in self.calendars() if c["id"] == cal_id), None)
+        if cal is None or not cal["writable"]:
+            raise ValueError("쓰기 권한이 없는 구글 캘린더입니다.")
+        body = self._time_body(start, end, all_day)
+        body["summary"] = title
+        if location:
+            body["location"] = location
+        if memo:
+            body["description"] = memo
+        body["reminders"] = self._reminders(alarms or [])
+        if rrule:
+            body["recurrence"] = [f"RRULE:{rrule}"]
+        ev = self._service().events().insert(calendarId=cal_id, body=body).execute()
+        self.invalidate()
+        return ev["id"]
+
+    def update(self, key: str, changes: dict):
+        """바뀐 항목만 patch 한다 (나머지 필드는 구글에 그대로)."""
+        cal_id, _, ev_id = key.partition("|")
+        cal = next((c for c in self.calendars() if c["id"] == cal_id), None)
+        if cal is None or not cal["writable"]:
+            raise ValueError("쓰기 권한이 없는 구글 캘린더입니다.")
+        body = {}
+        if "title" in changes:
+            body["summary"] = changes["title"]
+        if "location" in changes:
+            body["location"] = changes["location"]
+        if "memo" in changes:
+            body["description"] = changes["memo"]
+        if "start" in changes:
+            body.update(self._time_body(changes["start"], changes["end"], changes["allDay"]))
+        if "alarms" in changes:
+            body["reminders"] = self._reminders(changes["alarms"])
+        if "rrule" in changes:
+            body["recurrence"] = [f"RRULE:{changes['rrule']}"] if changes["rrule"] else []
+        if body:
+            self._service().events().patch(calendarId=cal_id, eventId=ev_id, body=body).execute()
+            self.invalidate()
+
+    def delete(self, key: str, scope: str = "this") -> dict:
+        """사용자가 확인한 삭제. 지우기 전 일정 내용을 돌려줘서 되돌릴 수 있게 한다.
+        반복 일정의 한 회차: scope='this' 는 그 회차만, 'all' 은 반복 전체(원본 일정)를 지운다."""
+        cal_id, _, ev_id = key.partition("|")
+        cal = next((c for c in self.calendars() if c["id"] == cal_id), None)
+        if cal is None or not cal["writable"]:
+            raise ValueError("쓰기 권한이 없는 구글 캘린더입니다.")
+        svc = self._service()
+        ev = svc.events().get(calendarId=cal_id, eventId=ev_id).execute()
+        if scope == "all" and ev.get("recurringEventId"):
+            ev_id = ev["recurringEventId"]
+            ev = svc.events().get(calendarId=cal_id, eventId=ev_id).execute()
+        svc.events().delete(calendarId=cal_id, eventId=ev_id).execute()
+        self.invalidate()
+        self.store.x("DELETE FROM google_done WHERE key=?", (key,))
+        return {"cal_id": cal_id, "event": ev}
+
+    def series(self, key: str) -> dict:
+        """반복 일정 한 회차의 원본(첫 회차 시각과 반복 규칙)."""
+        cal_id, _, ev_id = key.partition("|")
+        svc = self._service()
+        ev = svc.events().get(calendarId=cal_id, eventId=ev_id).execute()
+        master_id = ev.get("recurringEventId") or ev_id
+        m = svc.events().get(calendarId=cal_id, eventId=master_id).execute()
+        rr = next((r[6:] for r in m.get("recurrence", []) if r.startswith("RRULE:")), "")
+        return {"start": m["start"].get("date") or m["start"].get("dateTime"),
+                "end": m["end"].get("date") or m["end"].get("dateTime"),
+                "allDay": "date" in m["start"], "rrule": rr, "masterKey": f"{cal_id}|{master_id}"}
+
+    def move(self, key: str, target_cal: str):
+        cal_id, _, ev_id = key.partition("|")
+        cals = {c["id"]: c for c in self.calendars()}
+        if not cals.get(target_cal, {}).get("writable") or not cals.get(cal_id, {}).get("writable"):
+            raise ValueError("쓰기 권한이 있는 구글 캘린더끼리만 옮길 수 있습니다.")
+        svc = self._service()
+        ev = svc.events().get(calendarId=cal_id, eventId=ev_id).execute()
+        if ev.get("recurringEventId"):
+            raise ValueError("반복 일정의 한 회차는 다른 캘린더로 옮길 수 없습니다.")
+        svc.events().move(calendarId=cal_id, eventId=ev_id, destination=target_cal).execute()
+        if self.store.q("SELECT 1 FROM google_done WHERE key=?", (key,)):
+            self.store.x("DELETE FROM google_done WHERE key=?", (key,))
+            self.store.x("INSERT OR IGNORE INTO google_done(key) VALUES(?)", (f"{target_cal}|{ev_id}",))
+        self.invalidate()
+
+    def restore(self, backup: dict):
+        """삭제 되돌리기: 지운 일정을 같은 내용으로 다시 만든다 (구글이 새 ID 를 붙인다)."""
+        ev = backup["event"]
+        keep = ("summary", "description", "location", "start", "end", "reminders", "colorId", "transparency",
+                "visibility", "attendees", "recurrence")
+        body = {k: ev[k] for k in keep if k in ev}
+        if ev.get("recurringEventId"):  # 반복 일정의 한 회차였다면 그 날짜만 단독 일정으로 되살린다
+            body.pop("recurrence", None)
+        self._service().events().insert(calendarId=backup["cal_id"], body=body).execute()

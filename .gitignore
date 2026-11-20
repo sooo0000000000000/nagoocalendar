@@ -1,0 +1,6 @@
+.env
+credentials.json
+data/
+tools/probe_output.txt
+tools/write_test_state.json
+__pycache__/

@@ -1,0 +1,342 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>월간 일정</title>
+<script>
+  // 다른 PC 에서 저장한 환경설정을 먼저 받아 온다 (서버 data/settings.json)
+  try {
+    const x = new XMLHttpRequest();
+    x.open("GET", "/api/settings", false); x.send();
+    if (x.status === 200) {
+      const s = JSON.parse(x.responseText);
+      for (const k in s) localStorage.setItem(k, JSON.stringify(s[k]));
+    }
+  } catch {}
+  // 첫 화면부터 저장된 테마 적용 (깜빡임 방지)
+  try {
+    const get = (k, d) => { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); };
+    const root = document.documentElement;
+    const mode = get("themeMode", "system");
+    if (mode !== "system") root.dataset.theme = mode;
+    root.style.setProperty("--accent", get("accent", "#6b8fbf"));
+    const bg = get("paper", null);
+    if (bg) { root.style.setProperty("--page-light", bg.light); root.style.setProperty("--page-dark", bg.dark); }
+  } catch {}
+</script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@500&display=swap">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.min.css">
+<link rel="stylesheet" href="/static/style.css">
+<link rel="stylesheet" href="/static/parts.css">
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-panel" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/></symbol>
+  <symbol id="i-left" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></symbol>
+  <symbol id="i-right" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M21 12a9 9 0 0 1-15.5 6.2L3 16"/><path d="M3 21v-5h5"/><path d="M3 12a9 9 0 0 1 15.5-6.2L21 8"/><path d="M21 3v5h-5"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></symbol>
+  <symbol id="i-repeat" viewBox="0 0 24 24"><path d="m17 2 4 4-4 4"/><path d="M3 11v-1a4 4 0 0 1 4-4h14"/><path d="m7 22-4-4 4-4"/><path d="M21 13v1a4 4 0 0 1-4 4H3"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></symbol>
+  <symbol id="i-clip" viewBox="0 0 24 24"><path d="m21.4 11.1-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/></symbol>
+  <symbol id="i-expand" viewBox="0 0 24 24"><path d="m7 15 5 5 5-5"/><path d="m7 9 5-5 5 5"/></symbol>
+  <symbol id="i-collapse" viewBox="0 0 24 24"><path d="m7 20 5-5 5 5"/><path d="m7 4 5 5 5-5"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></symbol>
+</svg>
+
+<div class="app">
+  <div class="stale" id="stale" role="alert" hidden>
+    예전 버전의 서버가 돌고 있어 검색·수정이 안 됩니다. 검은 서버 창(run.bat)을 닫고 run.bat 을 다시 실행해 주세요
+  </div>
+  <header class="top">
+    <button class="icon-btn" id="open-side" aria-label="메뉴 열기" aria-expanded="false" aria-controls="side">
+      <svg class="ic"><use href="#i-panel"/></svg>
+    </button>
+    <div class="month">
+      <button class="month-btn" id="month-btn" aria-haspopup="dialog" aria-expanded="false" title="연/월 이동">
+        <span class="numeral" id="numeral">11</span>
+        <span class="year" id="year">2026년<svg class="ic"><use href="#i-down"/></svg></span>
+      </button>
+      <div class="nav">
+        <button class="icon-btn" id="prev" aria-label="이전 달"><svg class="ic"><use href="#i-left"/></svg></button>
+        <button class="text-btn" id="today">오늘</button>
+        <button class="icon-btn" id="next" aria-label="다음 달"><svg class="ic"><use href="#i-right"/></svg></button>
+      </div>
+      <div class="picker" id="picker" hidden>
+        <div class="picker-year">
+          <button class="icon-btn" id="py-prev" aria-label="이전 해"><svg class="ic"><use href="#i-left"/></svg></button>
+          <span id="py-label"></span>
+          <button class="icon-btn" id="py-next" aria-label="다음 해"><svg class="ic"><use href="#i-right"/></svg></button>
+        </div>
+        <div class="picker-months" id="py-months"></div>
+      </div>
+    </div>
+    <div class="actions">
+      <span class="sync" id="sync"></span>
+      <button class="icon-btn" id="resync" aria-label="네이버 다시 불러오기" title="네이버 다시 불러오기"><svg class="ic"><use href="#i-refresh"/></svg></button>
+      <button class="icon-btn" id="open-search" aria-label="일정 검색" title="일정 검색"><svg class="ic"><use href="#i-search"/></svg></button>
+      <button class="btn primary" id="add"><svg class="ic"><use href="#i-plus"/></svg>일정 추가</button>
+    </div>
+  </header>
+
+  <div class="body">
+    <main class="cal">
+      <div class="dow"><button type="button" class="wk-all" id="wk-all" title="모든 주 펼치기" aria-label="모든 주 펼치기"><svg class="ic"><use href="#i-expand"/></svg></button><span>일</span><span>월</span><span>화</span><span>수</span><span>목</span><span>금</span><span>토</span></div>
+      <div class="grid" id="grid"></div>
+    </main>
+
+    <aside class="day">
+      <div class="day-resize" id="day-resize" role="separator" aria-orientation="vertical" aria-label="날짜 패널 폭 조절" aria-valuemin="220" aria-valuemax="640" tabindex="0" title="끌어서 폭 조절 · 두 번 누르면 기본 폭"></div>
+      <div class="day-head">
+        <h2 id="day-title"></h2>
+        <span class="count" id="day-count"></span>
+        <button class="icon-btn" id="day-add" aria-label="이 날에 일정 추가" title="이 날에 일정 추가"><svg class="ic"><use href="#i-plus"/></svg></button>
+      </div>
+      <ul class="agenda" id="day-list"></ul>
+    </aside>
+  </div>
+</div>
+
+<div class="scrim" id="scrim"></div>
+<aside class="side" id="side" aria-label="설정" inert>
+  <div class="side-head">
+    <span class="side-title">캘린더</span>
+    <button class="icon-btn" id="close-side" aria-label="메뉴 닫기"><svg class="ic"><use href="#i-x"/></svg></button>
+  </div>
+
+  <section>
+    <h3>네이버</h3>
+    <ul class="cals" id="cals-naver"></ul>
+  </section>
+  <section>
+    <h3>네이버 범주</h3>
+    <ul class="cals cats" id="cats"></ul>
+    <button type="button" class="text-btn add-cat" id="add-cat"><svg class="ic"><use href="#i-plus"/></svg>범주 추가</button>
+    <form class="cat-form" id="cat-form" hidden>
+      <span class="field-label">색</span>
+      <div id="cat-form-pal"></div>
+      <label class="field"><span>이름</span><input name="name" required autocomplete="off" placeholder="예: 회의"></label>
+      <div class="cat-form-actions">
+        <button type="button" class="btn ghost small" id="cat-cancel">취소</button>
+        <button type="submit" class="btn primary small">추가</button>
+      </div>
+    </form>
+    <p class="hint">네이버는 범주 이름을 넘겨주지 않아서 여기서 이름을 붙여 둡니다. 네이버 캘린더의 범주 팔레트와 같은 칸에 같은 이름을 쓰세요</p>
+  </section>
+  <section>
+    <h3>구글</h3>
+    <ul class="cals" id="cals-google"></ul>
+    <div class="connect" id="google-connect" hidden></div>
+  </section>
+
+  <section>
+    <h3>보기</h3>
+    <label class="row-toggle"><span>완료한 일정 숨기기</span><input type="checkbox" class="switch" id="hide-done"></label>
+    <label class="row-toggle"><span>완료한 일정은 아래로</span><input type="checkbox" class="switch" id="done-last"></label>
+    <label class="row-toggle"><span>여러 날 일정 이어서 보기</span><input type="checkbox" class="switch" id="span-multi"></label>
+    <label class="field side-field"><span>새 일정 기본 캘린더</span><select id="default-cal"></select></label>
+  </section>
+
+  <section>
+    <h3>알림</h3>
+    <label class="row-toggle"><span>네이버 일정</span><input type="checkbox" class="switch" id="notify-naver"></label>
+    <label class="row-toggle"><span>구글 일정</span><input type="checkbox" class="switch" id="notify-google"></label>
+    <p class="hint">일정마다 정해 둔 알림 시각에 띄웁니다. 이 탭이 열려 있어야 합니다</p>
+  </section>
+
+  <section>
+    <h3>테마 색</h3>
+    <div class="swatches" id="swatches" role="radiogroup" aria-label="테마 색"></div>
+    <h3>배경</h3>
+    <div class="swatches" id="papers" role="radiogroup" aria-label="배경 색"></div>
+    <h3>화면 모드</h3>
+    <div class="seg" id="mode" role="radiogroup" aria-label="화면 모드">
+      <button data-mode="system" role="radio">시스템</button>
+      <button data-mode="light" role="radio">라이트</button>
+      <button data-mode="dark" role="radio">다크</button>
+    </div>
+  </section>
+
+  <section>
+    <h3>설정 저장</h3>
+    <p class="hint">설정은 바뀔 때마다 이 폴더의 data/settings.json 에 저장됩니다. 폴더를 OneDrive 같은 곳에 두면 다른 PC 에서도 그대로 이어집니다</p>
+    <div class="settings-io">
+      <button type="button" class="btn ghost small" id="settings-export">파일로 내보내기</button>
+      <label class="btn ghost small">가져오기<input type="file" accept="application/json,.json" id="settings-import" hidden></label>
+    </div>
+  </section>
+</aside>
+
+<dialog id="dlg">
+  <form id="form" method="dialog">
+    <div class="dlg-head">
+      <span class="dlg-kicker" id="dlg-kicker">새 일정</span>
+      <div class="dlg-head-actions">
+        <button type="button" class="btn primary small" id="save-top">저장</button>
+        <button type="button" class="icon-btn" id="cancel-x" aria-label="닫기"><svg class="ic"><use href="#i-x"/></svg></button>
+      </div>
+    </div>
+    <div class="title-row">
+      <button type="button" class="cat-dot none" id="cat-dot" aria-haspopup="listbox" title="범주"></button>
+      <input class="title-input" name="title" placeholder="제목" required autocomplete="off">
+      <div class="cat-pop" id="cat-pop" hidden></div>
+    </div>
+    <p class="note" id="dlg-note" hidden></p>
+    <label class="field"><span>캘린더</span><select name="cal" required></select></label>
+    <div class="field-row">
+      <label class="field"><span>시작 날짜</span><input type="date" name="date" required></label>
+      <label class="field"><span>종료 날짜</span><input type="date" name="endDate"></label>
+      <label class="check"><input type="checkbox" class="box" name="allDay">종일</label>
+    </div>
+    <div class="field-row times">
+      <div class="field"><span>시작</span>
+        <div class="tf" id="tf-start">
+          <button type="button" class="ampm" title="오전/오후 바꾸기">오전</button>
+          <input class="tf-input" inputmode="numeric" autocomplete="off" aria-label="시작 시간" placeholder="09:00">
+          <input type="hidden" name="startTime" value="09:00">
+          <ul class="tf-list" role="listbox" hidden></ul>
+        </div>
+      </div>
+      <div class="field"><span>종료</span>
+        <div class="tf" id="tf-end">
+          <button type="button" class="ampm" title="오전/오후 바꾸기">오전</button>
+          <input class="tf-input" inputmode="numeric" autocomplete="off" aria-label="종료 시간" placeholder="10:00">
+          <input type="hidden" name="endTime" value="10:00">
+          <ul class="tf-list" role="listbox" hidden></ul>
+        </div>
+      </div>
+    </div>
+    <label class="field"><span>장소</span><input name="location" autocomplete="off"></label>
+    <div class="field memo-field">
+      <div class="field-head"><span>메모</span><button type="button" class="text-btn small-link" id="memo-wide">넓게 보기</button></div>
+      <textarea name="memo" rows="5" aria-label="메모"></textarea>
+    </div>
+    <div class="field" id="repeat-field"><span>반복</span>
+      <div class="repeat-box">
+        <div class="rp-row"><span class="rp-label">반복 주기</span>
+          <select name="repeat" aria-label="반복 주기">
+            <option value="">반복 안 함</option><option value="DAILY">매일</option><option value="WEEKLY">매주</option>
+            <option value="MONTHLY">매월</option><option value="YEARLY">매년</option>
+          </select>
+        </div>
+        <div id="repeat-more" hidden>
+          <div class="rp-row" id="repeat-interval-row"><span class="rp-label">주기</span>
+            <input type="number" name="repeatInterval" min="1" max="99" value="1" aria-label="주기"><span id="repeat-unit">주</span>
+          </div>
+          <div class="rp-row rp-days" id="repeat-days" hidden><span class="rp-label"></span>
+            <label><input type="checkbox" name="repeatDay" value="SU">일</label><label><input type="checkbox" name="repeatDay" value="MO">월</label>
+            <label><input type="checkbox" name="repeatDay" value="TU">화</label><label><input type="checkbox" name="repeatDay" value="WE">수</label>
+            <label><input type="checkbox" name="repeatDay" value="TH">목</label><label><input type="checkbox" name="repeatDay" value="FR">금</label>
+            <label><input type="checkbox" name="repeatDay" value="SA">토</label>
+          </div>
+          <div class="rp-row" id="repeat-modes" hidden><span class="rp-label"></span>
+            <label><input type="radio" name="repeatMode" value="date" checked><span id="mode-date">12일</span></label>
+            <label><input type="radio" name="repeatMode" value="nth"><span id="mode-nth">2번째 목요일</span></label>
+          </div>
+          <div class="rp-row"><span class="rp-label">종료</span>
+            <label><input type="radio" name="repeatEnd" value="never" checked>없음</label>
+            <label><input type="radio" name="repeatEnd" value="until">날짜</label>
+            <input type="date" name="repeatUntil" aria-label="반복 끝 날짜" disabled>
+            <label><input type="radio" name="repeatEnd" value="count">횟수</label>
+            <input type="number" name="repeatCount" min="1" max="999" value="10" aria-label="반복 횟수" disabled>
+          </div>
+          <p class="rp-summary" id="repeat-summary"></p>
+        </div>
+      </div>
+    </div>
+    <div class="field" id="alarm-field"><span>알림</span>
+      <ul class="alarm-list" id="alarm-list"></ul>
+      <button type="button" class="btn ghost small" id="alarm-add">알림 추가</button>
+    </div>
+    <div class="attach" id="attach-box">
+      <span class="label">첨부 파일</span>
+      <ul class="attach-list" id="attach-list"></ul>
+      <button type="button" class="btn ghost small" id="attach-open">네이버 캘린더에서 열기</button>
+      <p class="field-static" id="attach-hint">네이버 첨부 파일은 네이버에 로그인한 화면에서만 열리고, 새 파일도 네이버 캘린더에서 붙여야 합니다</p>
+    </div>
+    <p class="err" id="form-err"></p>
+    <div class="dlg-actions">
+      <button type="button" class="btn danger" id="delete" hidden>삭제</button>
+      <a class="text-link" id="open-origin" target="_blank" rel="noopener" hidden>구글 캘린더에서 열기</a>
+      <button type="button" class="btn ghost" id="cancel">닫기</button>
+      <button type="submit" class="btn primary" id="save">저장</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="memo-dlg" class="memo-dlg">
+  <div class="memo-dlg-inner">
+    <div class="dlg-head">
+      <span class="dlg-kicker" id="memo-title">메모</span>
+      <button type="button" class="icon-btn" id="memo-close" aria-label="닫기"><svg class="ic"><use href="#i-x"/></svg></button>
+    </div>
+    <textarea id="memo-big" aria-label="메모 넓게 보기"></textarea>
+    <div class="dlg-actions">
+      <span class="hint-inline">Ctrl+Enter 로 적용</span>
+      <button type="button" class="btn primary" id="memo-apply">적용</button>
+    </div>
+  </div>
+</dialog>
+
+<dialog id="confirm-dlg" class="confirm-dlg">
+  <div class="confirm-inner">
+    <h2 id="confirm-title"></h2>
+    <p id="confirm-body"></p>
+    <div class="dlg-actions">
+      <button type="button" class="btn ghost" id="confirm-cancel">취소</button>
+      <button type="button" class="btn danger-fill" id="confirm-all" hidden>반복 전체 삭제</button>
+      <button type="button" class="btn danger-fill" id="confirm-this">삭제</button>
+    </div>
+  </div>
+</dialog>
+
+<dialog id="search-dlg" class="wide">
+  <form id="search-form" method="dialog">
+    <div class="dlg-head">
+      <span class="dlg-kicker">일정 검색</span>
+      <button type="button" class="icon-btn" id="search-x" aria-label="닫기"><svg class="ic"><use href="#i-x"/></svg></button>
+    </div>
+    <div class="search-bar">
+      <svg class="ic"><use href="#i-search"/></svg>
+      <input name="q" placeholder="검색어" autocomplete="off">
+      <button type="submit" class="btn primary">검색</button>
+    </div>
+    <div class="search-opts">
+      <div class="opt-group">
+        <span class="label">찾을 곳</span>
+        <label class="chip-check"><input type="checkbox" name="f" value="title" checked>제목</label>
+        <label class="chip-check"><input type="checkbox" name="f" value="memo" checked>메모</label>
+        <label class="chip-check"><input type="checkbox" name="f" value="location" checked>장소</label>
+      </div>
+      <div class="opt-group">
+        <span class="label">기간</span>
+        <input type="date" name="from"><span class="dash">–</span><input type="date" name="to">
+      </div>
+      <div class="opt-group cal-chips">
+        <span class="label">캘린더</span>
+        <div id="search-cals"></div>
+      </div>
+    </div>
+    <p class="search-meta" id="search-meta"></p>
+    <ul class="results" id="results"></ul>
+  </form>
+</dialog>
+
+<div class="day-pop" id="day-pop" role="dialog" aria-modal="false" hidden>
+  <div class="day-pop-head">
+    <span id="day-pop-title"></span>
+    <button type="button" class="icon-btn tiny" id="day-pop-x" aria-label="닫기"><svg class="ic"><use href="#i-x"/></svg></button>
+  </div>
+  <div class="day-pop-list" id="day-pop-list"></div>
+</div>
+
+<div class="alarm-cards" id="alarm-cards" aria-live="assertive"></div>
+<div class="toast" id="toast" role="status" hidden><span id="toast-msg"></span><button type="button" id="toast-act" hidden></button><button type="button" class="toast-x" id="toast-x" aria-label="알림 닫기"><svg class="ic"><use href="#i-x"/></svg></button></div>
+<script src="/static/app.js"></script>
+</body>
+</html>
