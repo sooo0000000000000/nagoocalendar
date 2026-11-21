@@ -8,6 +8,7 @@
 import html
 import re
 import threading
+import json
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
@@ -85,6 +86,19 @@ class Google:
         except Exception as e:
             self.status.update(state="error", error=f"{type(e).__name__}: {e}")
 
+    # ---------- 저장본: 인터넷이 안 될 때 보여 줄 마지막으로 받은 것 ----------
+    offline = None   # 저장본을 보여 줬으면 그 저장 시각 (timestamp)
+
+    def _save_copy(self, key: str, data):
+        try:
+            self.store.x("INSERT OR REPLACE INTO google_cache(key, ts, data) VALUES(?,?,?)", (key, time.time(), json.dumps(data, ensure_ascii=False)))
+        except Exception:
+            pass
+
+    def _load_copy(self, key: str):
+        rows = self.store.q("SELECT ts, data FROM google_cache WHERE key=?", (key,))
+        return (json.loads(rows[0]["data"]), rows[0]["ts"]) if rows else None
+
     def calendars(self):
         if self._creds is None:
             return []
@@ -92,13 +106,20 @@ class Google:
         if cached and datetime.now().timestamp() - ts < 600:
             return cached
         items, token = [], None
-        svc = self._service()
-        while True:
-            r = svc.calendarList().list(pageToken=token).execute()
-            items += r.get("items", [])
-            token = r.get("nextPageToken")
-            if not token:
-                break
+        try:
+            svc = self._service()
+            while True:
+                r = svc.calendarList().list(pageToken=token).execute()
+                items += r.get("items", [])
+                token = r.get("nextPageToken")
+                if not token:
+                    break
+            self._save_copy("__calendars__", items)
+        except Exception:
+            saved = self._load_copy("__calendars__")
+            if saved is None:
+                raise
+            items, self.offline = saved
         # 공휴일 캘린더는 날짜 칸에 직접 표시하므로 일정 목록에서는 뺀다
         items = [c for c in items if "#holiday@group.v.calendar.google.com" not in c["id"]]
         cals = [{
@@ -173,8 +194,18 @@ class Google:
         else:
             def one(c):   # 캘린더마다 따로 (서비스 객체는 스레드마다 새로)
                 return [(c, ev) for ev in self._list(c, timeMin=start.isoformat(), timeMax=end.isoformat())]
-            with ThreadPoolExecutor(max_workers=6) as ex:
-                raw = [x for part in ex.map(one, cals) for x in part]
+            skey = f"{key[0]}|{key[1]}"
+            try:
+                with ThreadPoolExecutor(max_workers=6) as ex:
+                    raw = [x for part in ex.map(one, cals) for x in part]
+                self._save_copy(skey, raw)   # 받을 때마다 저장본을 새로
+                self.offline = None
+            except Exception:   # 인터넷이 안 되거나 구글이 답하지 않으면: 마지막 저장본
+                saved = self._load_copy(skey)
+                if saved is None:
+                    raise
+                raw, self.offline = [tuple(x) for x in saved[0]], saved[1]
+                return [self._ev_json(c, ev, done) for c, ev in raw if calendar_ids is None or c["id"] in calendar_ids]
             self._cache[key] = (time.time(), raw)
             if len(self._cache) > 24:
                 self._cache.pop(next(iter(self._cache)))

@@ -2,7 +2,7 @@
 // 나머지 줄은 체크박스·제목·인용·목록 점·링크로 그려 둔다. CodeMirror 5(EasyMDE 안의 편집기)에 붙인다.
 // 그리고 [[ 를 치면 페이지 제목 검색 목록을 띄워 [[페이지명]] 링크를 넣는다.
 const LiveMD = (() => {
-  function attach(cm, { onLink, onToggle } = {}) {
+  function attach(cm, { onLink, onToggle, imgSrc, onFile } = {}) {
     let marks = [], lineCls = [], raf = 0;
     const widget = (tag, cls, text) => { const e = document.createElement(tag); e.className = cls; if (text != null) e.textContent = text; return e; };
     const hide = (line, a, b) => marks.push(cm.markText({ line, ch: a }, { line, ch: b }, { collapsed: true }));
@@ -15,13 +15,45 @@ const LiveMD = (() => {
       const free = (a, b) => !taken.some(([x, y]) => a < y && b > x);
       const use = (a, b) => taken.push([a, b]);
       let m;
+      // 이미지: ![[그림.png]] · ![[그림.png|300]] · ![설명](주소)
+      const img = /!\[\[([^\]|\n]+)(?:\|(\d+))?\]\]|!\[([^\]\n]*)\]\(([^)\s]+)\)/g;
+      while ((m = img.exec(text))) {
+        const a = m.index, b = a + m[0].length; if (!free(a, b)) continue;
+        const src = m[1] ? m[1].trim() : m[4];
+        if (!imgSrc || !/\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i.test(src.split("?")[0]) && !/^https?:/i.test(src)) continue;
+        use(a, b);
+        const im = widget("img", "lp-img"); im.alt = m[3] || src; im.title = `${src} · 눌러서 고치기`;
+        im.src = /^https?:/i.test(src) ? src : imgSrc(src);
+        if (m[2]) im.style.width = `${m[2]}px`;
+        // 그림을 누르면 그 줄로 커서를 옮겨 글자로 고칠 수 있게
+        im.addEventListener("mousedown", (e) => { e.preventDefault(); e.stopPropagation(); cm.focus(); cm.setCursor({ line: i, ch: b }); });
+        const mk = cm.markText({ line: i, ch: a }, { line: i, ch: b }, { replacedWith: im, handleMouseEvents: false });
+        marks.push(mk);
+        im.onload = () => mk.changed();   // 그림 크기가 정해지면 줄 높이 다시 재기
+      }
       // [[페이지|별칭]] / [[페이지]]
       const wiki = /\[\[([^\]|\n]+)(?:\|([^\]\n]+))?\]\]/g;
       while ((m = wiki.exec(text))) {
         const a = m.index, b = a + m[0].length; if (!free(a, b)) continue; use(a, b);
-        const target = m[1].trim(), link = widget("span", "lp-wiki", (m[2] || m[1]).trim());
-        link.title = `${target} 열기`;
-        link.addEventListener("mousedown", (e) => { e.preventDefault(); e.stopPropagation(); onLink?.(target); });
+        const target = m[1].trim();
+        // [[보고서.hwpx]] 처럼 확장자가 있으면(메모 말고) PC 파일: 기본 프로그램으로 연다
+        const isFile = /\.[A-Za-z0-9]{1,8}$/.test(target) && !/\.md$/i.test(target);
+        const link = widget("span", isFile ? "lp-file" : "lp-wiki", (m[2] || m[1]).trim());
+        link.title = isFile ? `${target} 열기 · Shift+클릭: 폴더에서 보기` : `${target} 열기`;
+        link.addEventListener("mousedown", (e) => {
+          e.preventDefault(); e.stopPropagation();
+          if (isFile) onFile?.({ name: target }, e.shiftKey); else onLink?.(target);
+        });
+        replace(i, a, b, link);
+      }
+      // [글자](file:///C:/…) : PC 안의 파일
+      const fl = /\[([^\]\n]+)\]\((file:[^)\s]+)\)/g;
+      while ((m = fl.exec(text))) {
+        const a = m.index, b = a + m[0].length; if (!free(a, b)) continue; use(a, b);
+        const path = m[2], link = widget("span", "lp-file", m[1]);
+        let shown = path; try { shown = decodeURI(path); } catch {}
+        link.title = `${shown.replace(/^file:\/+/i, "")} 열기 · Shift+클릭: 폴더에서 보기`;
+        link.addEventListener("mousedown", (e) => { e.preventDefault(); e.stopPropagation(); onFile?.({ path }, e.shiftKey); });
         replace(i, a, b, link);
       }
       // [글자](주소)

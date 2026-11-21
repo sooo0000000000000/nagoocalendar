@@ -1,5 +1,6 @@
 """네이버+구글 캘린더 통합 대시보드 서버. http://127.0.0.1:8765 (이 PC에서만 접속 가능)."""
 import os
+import sys
 import threading
 import time
 from datetime import date, datetime, timedelta, timezone
@@ -11,7 +12,7 @@ from urllib.parse import quote
 from zoneinfo import ZoneInfo
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -22,7 +23,7 @@ from .naver import Naver
 from .store import Store
 
 KST = ZoneInfo("Asia/Seoul")
-ROOT = Path(__file__).resolve().parent.parent
+from .paths import API_VERSION, ROOT, STATIC  # noqa: E402  (폴더 위치 · 판 번호)
 load_dotenv(ROOT / ".env")
 
 store = Store(ROOT / "data" / "cache.db")
@@ -33,7 +34,84 @@ google = Google(ROOT, store)
 holidays = Holidays(ROOT / "data" / "holidays.json", os.getenv("DATA_GO_KR_KEY"))
 
 app = FastAPI(title="캘린더 대시보드")
-app.mount("/static", StaticFiles(directory=ROOT / "app" / "static"), name="static")
+
+# ---------- 보안: 이 PC 의 이 화면에서 온 요청만 받는다 ----------
+# - Host 가 localhost 가 아니면 거절 (DNS 리바인딩: 다른 사이트가 이 서버를 자기 주소처럼 쓰는 것 막기)
+# - 바꾸는 요청(POST·PUT·PATCH·DELETE)은 다른 사이트에서 보낸 것이면 거절 (CSRF)
+LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
+
+
+def _hostname(value: str) -> str:
+    value = value.strip().lower()
+    if value.startswith("["):
+        return value[1:].split("]")[0]
+    return value.split(":")[0]
+
+
+# ---------- 보안: 내부 API 접근 토큰 ----------
+# 서버를 켤 때마다 새 비밀 값. 캘린더 화면은 첫 페이지(/)에서 쿠키로 받고,
+# 이 프로그램의 도우미(다시 실행 · 끄기)는 data/.api_token 파일에서 읽는다.
+# 그 밖의 프로그램이 127.0.0.1 로 바로 부르는 API 는 거절한다 (401).
+import secrets  # noqa: E402
+
+API_TOKEN = secrets.token_urlsafe(32)
+TOKEN_FILE = ROOT / "data" / ".api_token"
+
+
+def write_token_file():
+    """서버가 실제로 켜질 때만 남긴다 (코드를 불러오기만 해서는 덮어쓰지 않게)."""
+    try:
+        TOKEN_FILE.parent.mkdir(parents=True, exist_ok=True)
+        TOKEN_FILE.write_text(API_TOKEN, encoding="utf-8")
+    except OSError:
+        pass
+OPEN_API = {"/api/status"}   # 판 번호 확인용 (다시 실행했을 때 같은 판인지)
+
+
+def _has_token(request) -> bool:
+    given = request.cookies.get("cal_token") or request.headers.get("x-cal-token") or ""
+    return secrets.compare_digest(given, API_TOKEN)
+
+
+@app.middleware("http")
+async def local_only(request, call_next):
+    from fastapi.responses import JSONResponse
+    from urllib.parse import urlsplit
+    if _hostname(request.headers.get("host", "")) not in LOCAL_HOSTS:
+        return JSONResponse({"detail": "이 PC 에서만 쓸 수 있습니다."}, status_code=403)
+    if request.method not in ("GET", "HEAD", "OPTIONS"):
+        origin = request.headers.get("origin")
+        site = request.headers.get("sec-fetch-site", "")
+        if (origin and (urlsplit(origin).hostname or "") not in LOCAL_HOSTS) or site == "cross-site":
+            return JSONResponse({"detail": "다른 사이트에서 보낸 요청은 받지 않습니다."}, status_code=403)
+    if request.url.path.startswith("/api/") and request.url.path not in OPEN_API and not _has_token(request):
+        return JSONResponse({"detail": "접근 토큰이 없습니다. 캘린더 화면을 새로고침해 주세요."}, status_code=401)
+    resp = await call_next(request)
+    # 일정을 고치거나(시각 · 완료 · 지우기) 알림 설정을 바꾸면 알림 시각 목록을 곧바로 다시 만든다 (예전 시각에 울리지 않게)
+    if request.method not in ("GET", "HEAD", "OPTIONS") and request.url.path.startswith(("/api/events", "/api/settings", "/api/done", "/api/naver/sync", "/api/ai/event")):
+        alarms.poke()
+    if request.url.path.endswith(".html"):   # 알림 창 같은 화면은 늘 새로 (예전 판을 기억해 쓰지 않게)
+        resp.headers["Cache-Control"] = "no-cache"
+    resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+    resp.headers.setdefault("X-Frame-Options", "DENY")
+    resp.headers.setdefault("Referrer-Policy", "same-origin")
+    return resp
+app.mount("/static", StaticFiles(directory=STATIC), name="static")
+
+
+def warmup():
+    """켜자마자 첫 화면에 쓸 것을 미리 준비: 네이버 일정 해석(처음 한 번이 느림) · 구글 캘린더 목록."""
+    try:
+        today = datetime.now(KST).date()
+        start = datetime.combine(today.replace(day=1) - timedelta(days=45), datetime.min.time(), KST)
+        if naver:
+            naver.events(start, start + timedelta(days=150))
+    except Exception:
+        pass
+    try:
+        google.calendars()
+    except Exception:
+        pass
 
 
 def sync_loop():
@@ -66,7 +144,7 @@ def watchdog():
     while True:
         time.sleep(5)
         if time.time() - _last_seen["t"] > _last_seen["grace"]:
-            os._exit(0)
+            quit_app()
 
 
 @app.on_event("startup")
@@ -75,6 +153,8 @@ def _start():
         threading.Thread(target=watchdog, daemon=True).start()
     threading.Thread(target=sync_loop, daemon=True).start()
     threading.Thread(target=holidays.loop, daemon=True).start()
+    threading.Thread(target=warmup, daemon=True).start()
+    write_token_file()
 
 
 @app.get("/api/holidays")
@@ -84,10 +164,27 @@ def get_holidays(start: str, end: str):
 
 @app.get("/")
 def index():
-    return FileResponse(ROOT / "app" / "static" / "index.html")
+    # 화면 파일 주소 뒤 ?v= 를 '파일이 바뀐 시각'으로 바꿔 준다 → 고친 css·js 를 창이 예전 것으로 기억해 쓰지 않는다
+    html = (STATIC / "index.html").read_text(encoding="utf-8")
+    html = re.sub(r'(/static/[\w.\-]+\.(?:css|js|svg|png))\?v=\d+', lambda m: f"{m.group(1)}?v={_static_ver(m.group(1))}", html)
+    resp = Response(html, media_type="text/html; charset=utf-8", headers={"Cache-Control": "no-cache"})
+    # 이 화면만 아는 접근 토큰 (스크립트에서 읽을 수 없고, 다른 사이트로는 보내지지 않는다)
+    resp.set_cookie("cal_token", API_TOKEN, httponly=True, samesite="strict", path="/")
+    return resp
 
 
-API_VERSION = 15  # 화면(app.js)과 맞춰 올린다. 다르면 화면이 '서버를 다시 시작하세요'를 띄운다
+def _static_ver(url: str) -> str:
+    try:
+        return str(int((STATIC / url.rsplit("/", 1)[1]).stat().st_mtime))
+    except OSError:
+        return "0"
+
+
+@app.get("/favicon.ico")
+def favicon():
+    return FileResponse(STATIC / "icon.svg", media_type="image/svg+xml", headers={"Cache-Control": "max-age=86400"})
+
+
 
 
 @app.get("/api/status")
@@ -98,6 +195,7 @@ def status():
         "naver": naver.status if naver else {"state": "no_credentials"},
         "google": google.status,
         "version": API_VERSION,
+        "appAlarms": alarms.on_new is not None,   # 프로그램이 알림을 맡고 있으면 화면은 알림을 띄우지 않는다
     }
 
 
@@ -125,6 +223,7 @@ def calendars():
         out += [{"source": "google", **c} for c in google.calendars()]
     except Exception as e:
         google.status.update(error=f"{type(e).__name__}: {e}")
+    out += boards.calendars()   # 할 일 카드 (날짜 속성)
     return out
 
 
@@ -140,9 +239,17 @@ def events(start: str, end: str, sources: str = "naver,google", fresh: bool = Fa
     out, errors = [], []
     if naver and "naver" in want:
         out += naver.events(s, e)
+    if "kanban" in want:   # 날짜 속성(마감일 등)이 있는 할 일 카드
+        try:
+            out += boards.dated(s, e)
+        except Exception as ex:
+            errors.append(f"할 일 카드: {type(ex).__name__}: {ex}")
     if "google" in want:
         try:
             out += google.events(s, e, fresh=fresh)
+            if google.offline:   # 인터넷이 안 돼서 저장본을 보여 줌
+                at = datetime.fromtimestamp(google.offline, KST)
+                errors.append(f"구글에 연결하지 못해 저장해 둔 일정을 보여 줘요 ({at.month}/{at.day} {at:%H:%M} 저장)")
         except Exception as ex:
             errors.append(f"구글: {type(ex).__name__}: {ex}")
     out.sort(key=lambda x: (x["start"][:10], not x["allDay"], x["start"]))
@@ -168,7 +275,7 @@ def set_done(req: DoneReq):
         raise HTTPException(400, str(e))
     except Exception as e:
         raise HTTPException(502, f"{type(e).__name__}: {e}")
-    return {"ok": ok}
+    return {"ok": bool(ok), "local": ok == "local"}   # local: 네이버가 막아서 대시보드에만 기록
 
 
 class Attachment(BaseModel):
@@ -498,10 +605,175 @@ def put_settings(body: dict):
 
 
 # ---------- 끄기 ('캘린더 끄기.pyw' 가 부른다. 이 PC 에서만 접속 가능) ----------
+def quit_app():
+    """서버를 끈다. 끌 때 백업을 켜 두었으면 먼저 백업한다."""
+    try:
+        backup.on_exit()
+    finally:
+        os._exit(0)
+
+
+@app.on_event("shutdown")
+def _on_shutdown():   # 프로그램 창을 닫을 때 (uvicorn 이 정상 종료)
+    backup.on_exit()
+
+
+@app.post("/api/app/activate")
+def app_activate():
+    """프로그램 창(캘린더.exe)이 켜져 있으면 앞으로 가져온다. 다시 실행했을 때 새로 켜지 않고 이것을 부른다."""
+    fn = getattr(app.state, "activate", None)
+    if not fn:
+        raise HTTPException(404, "켜져 있는 프로그램 창이 없습니다.")
+    threading.Thread(target=fn, daemon=True).start()
+    return {"ok": True}
+
+
+@app.get("/api/app/autostart")
+def app_autostart():
+    """윈도를 켜면 트레이로 자동 실행 (프로그램 창으로 실행 중일 때만 바꿀 수 있다)."""
+    if not getattr(app.state, "activate", None):
+        return {"available": False}
+    from .autostart import status
+    return {"available": True, **status()}
+
+
+@app.put("/api/app/autostart")
+def app_autostart_set(body: dict):
+    if not getattr(app.state, "activate", None):
+        raise HTTPException(400, "캘린더 프로그램(캘린더.exe)으로 열었을 때만 쓸 수 있습니다.")
+    from .autostart import set_enabled
+    run(lambda: set_enabled(bool(body.get("enabled"))))
+    return app_autostart()
+
+
+# ---------- 일정 알림 (프로그램 창으로 실행할 때는 서버가 맡는다) ----------
+from .alarms import AlarmCenter  # noqa: E402
+
+
+def _alarm_events(want, start, end):
+    out = []
+    if "naver" in want and naver:
+        out += naver.events(start, end)
+    if "google" in want:
+        try:
+            out += google.events(start, end)
+        except Exception:
+            pass
+    return out
+
+
+alarms = AlarmCenter(ROOT / "data", _alarm_events, ROOT / "data" / "settings.json")
+alarms.start()
+
+
+@app.get("/api/alarms")
+def alarms_queue():
+    return {"queue": alarms.queue(), "byApp": alarms.on_new is not None}
+
+
+@app.post("/api/alarms/dismiss")
+def alarms_dismiss(body: dict):
+    alarms.dismiss(None if body.get("all") else str(body.get("key", "")))
+    return {"queue": alarms.queue()}
+
+
+@app.post("/api/alarms/snooze")
+def alarms_snooze(body: dict):
+    alarms.snooze(str(body.get("key", "")), int(body.get("minutes") or 10))
+    return {"queue": alarms.queue()}
+
+
+HOTKEY_NAMES = {"open": "창 열기", "quick": "할 일 빠른 추가"}
+
+
+@app.get("/api/app/hotkey")
+def app_hotkey():
+    """어디서든 누르는 단축키들 (프로그램으로 실행했을 때만). open: 창 열기 · quick: 할 일 빠른 추가."""
+    hks = getattr(app.state, "hotkeys", None)
+    if not hks:
+        return {"available": False}
+    return {"available": True, **{n: h.status() for n, h in hks.items()}}
+
+
+@app.put("/api/app/hotkey")
+def app_hotkey_set(body: dict):
+    hks = getattr(app.state, "hotkeys", None)
+    if not hks:
+        raise HTTPException(400, "캘린더 프로그램(캘린더.exe)으로 열었을 때만 쓸 수 있습니다.")
+    name = body.get("name", "open")
+    if name not in hks:
+        raise HTTPException(400, "모르는 단축키입니다.")
+    keys = str(body.get("keys", hks[name].cfg.get("keys")) or "").replace(" ", "").lower()
+    if body.get("enabled", hks[name].cfg.get("enabled")):
+        for other, h in hks.items():   # 두 단축키가 같으면 하나만 동작하므로 막는다
+            if other != name and h.cfg.get("enabled") and str(h.cfg.get("keys", "")).replace(" ", "").lower() == keys:
+                raise HTTPException(400, f"'{HOTKEY_NAMES[other]}' 단축키와 같습니다. 다른 조합을 골라 주세요.")
+    run(lambda: hks[name].apply(body))
+    return app_hotkey()
+
+
 @app.post("/api/shutdown")
 def shutdown():
-    threading.Timer(0.3, lambda: os._exit(0)).start()
+    threading.Timer(0.3, quit_app).start()
     return {"ok": True}
+
+
+# ---------- 옵시디언 보관함 Git 백업 ----------
+from .backup import Backup, GitError  # noqa: E402
+
+backup = Backup(ROOT / "data")
+backup.start()
+
+
+def _bk(fn):
+    try:
+        return fn()
+    except GitError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.get("/api/backup")
+def backup_status():
+    st = _bk(backup.status)
+    try:   # 처음 정할 때 권할 폴더: 첫 번째로 연결한 할 일 폴더의 옵시디언 보관함
+        st["suggest"] = str(boards.first().img_base)
+    except Exception:
+        st["suggest"] = ""
+    return st
+
+
+@app.put("/api/backup")
+def backup_settings(body: dict):
+    run(lambda: backup.set_cfg(body))
+    return _bk(backup.status)
+
+
+class BConnect(BaseModel):
+    remote: str
+
+
+@app.post("/api/backup/connect")
+def backup_connect(req: BConnect):
+    item = _bk(lambda: backup.connect(req.remote))
+    return {"result": item, **_bk(backup.status)}
+
+
+@app.post("/api/backup/run")
+def backup_run():
+    item = _bk(lambda: backup.backup("backup"))
+    return {"result": item, **_bk(backup.status)}
+
+
+@app.post("/api/backup/pull")
+def backup_pull():
+    item = _bk(lambda: backup.pull("pull"))
+    return {"result": item, **_bk(backup.status)}
+
+
+@app.post("/api/backup/pickdir")
+def backup_pickdir(body: dict):
+    path = _ask("dir", str(body.get("start") or ""), "백업할 옵시디언 보관함 폴더")
+    return {"path": str(Path(path)) if path else ""}
 
 
 # ---------- 행사 개요 → 일정 (제미나이) ----------
@@ -526,20 +798,252 @@ def ai_event(req: AiReq):
     return {"ok": True, "id": made["id"], "parsed": info}
 
 
-# ---------- 할 일 칸반 (옵시디언 폴더) ----------
-from .kanban import Kanban  # noqa: E402
+# ---------- 할 일 메모 → 자동 제목 (제미나이, 무료 사용량 안에서) ----------
+from .ai_title import TitleAI  # noqa: E402
 
-kanban = Kanban(ROOT / "data", ROOT / "obsidian data" / "할 일 목록")
+title_ai = TitleAI(ROOT / "data")
+
+
+class AiTitleReq(BaseModel):
+    text: str
+
+
+@app.post("/api/ai/title")
+def ai_title(req: AiTitleReq):
+    """제목을 비워 두고 닫은 메모: 내용을 요약해 제목을 만든다. 한도를 넘거나 실패하면 첫 줄로."""
+    return run(lambda: title_ai.title(req.text[:20000]))
+
+
+@app.get("/api/ai/title/status")
+def ai_title_status():
+    return title_ai.status()
+
+
+# ---------- 할 일 칸반 (옵시디언 폴더) ----------
+# 폴더를 여러 개 연결할 수 있다. 요청마다 ?board=<id> (없으면 첫 보드)
+from .kanban import Boards  # noqa: E402
+
+boards = Boards(ROOT / "data", ROOT / "obsidian data" / "할 일 목록")
+
+
+def kb(board: str | None):
+    return run(lambda: boards.get(board))
+
+
+@app.get("/api/kanban/boards")
+def kanban_boards():
+    return {"boards": boards.list()}
+
+
+@app.get("/api/kanban/search")
+def kanban_search(q: str = ""):
+    """통합 검색(Ctrl+K)용: 연결한 모든 폴더의 메모."""
+    return {"results": run(lambda: boards.search(q))}
+
+
+@app.get("/api/kanban/tree")
+def kanban_tree():
+    return {"boards": run(boards.tree)}
+
+
+class KBoard(BaseModel):
+    name: str | None = None
+    root: str | None = None
+    view: str | None = None
+    open: str | None = None
+
+
+@app.post("/api/kanban/boards")
+def kanban_board_add(req: KBoard):
+    bid = run(lambda: boards.add(req.name or "", req.root or "", req.view or "kanban", req.open))
+    return {"id": bid, "boards": boards.list()}
+
+
+@app.patch("/api/kanban/boards/{bid}")
+def kanban_board_edit(bid: str, req: KBoard):
+    run(lambda: boards.edit(bid, req.name, req.root, req.view, req.open))
+    return {"boards": boards.list()}
+
+
+@app.delete("/api/kanban/boards/{bid}")
+def kanban_board_remove(bid: str):
+    run(lambda: boards.remove(bid))
+    return {"boards": boards.list()}
+
+
+class KBoardMove(BaseModel):
+    index: int
+
+
+@app.post("/api/kanban/boards/{bid}/move")
+def kanban_board_move(bid: str, req: KBoardMove):
+    run(lambda: boards.move(bid, req.index))
+    return {"boards": boards.list()}
+
+
+@app.post("/api/kanban/image")
+async def kanban_image_upload(request: Request, board: str | None = None, folder: str | None = None, name: str = "image.png"):
+    """편집기에 붙여 넣은·끌어 놓은 이미지를 옵시디언 첨부 위치에 저장하고 파일 이름을 돌려준다."""
+    from .kanban import IMG_MAX
+    if int(request.headers.get("content-length") or 0) > IMG_MAX:
+        raise HTTPException(413, "이미지가 너무 큽니다 (25MB 까지).")
+    data = bytearray()
+    async for chunk in request.stream():   # 크기를 넘으면 다 읽기 전에 멈춘다
+        data += chunk
+        if len(data) > IMG_MAX:
+            raise HTTPException(413, "이미지가 너무 큽니다 (25MB 까지).")
+    k = kb(board)
+    return {"name": run(lambda: k.save_image(folder, name, bytes(data)))}
+
+
+@app.get("/api/kanban/image")
+def kanban_image(name: str, board: str | None = None, folder: str | None = None):
+    k = kb(board)
+    p = run(lambda: k.find_image(name, folder))
+    # 그림 파일 안의 스크립트(SVG)가 이 화면 권한으로 돌지 않게 막는다
+    return FileResponse(p, headers={"Cache-Control": "max-age=3600",
+                                    "Content-Security-Policy": "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; sandbox"})
+
+
+class KPick(BaseModel):
+    start: str = ""
+
+
+_dialog_lock = threading.Lock()
+
+
+def _app_window():
+    """프로그램 창(pywebview)으로 실행 중이면 그 창."""
+    wv = sys.modules.get("webview")
+    try:
+        return wv.windows[0] if wv and wv.windows else None
+    except Exception:
+        return None
+
+
+def _ask_webview(win, kind: str, start: str, title: str):
+    import webview
+    FD = getattr(webview, "FileDialog", None)
+    folder_t = FD.FOLDER if FD else webview.FOLDER_DIALOG
+    open_t = FD.OPEN if FD else webview.OPEN_DIALOG
+    init = start if start and Path(start).exists() else ""
+    if init and Path(init).is_file():
+        init = str(Path(init).parent)
+    if kind == "dir":
+        r = win.create_file_dialog(folder_t, directory=init)
+        return (r[0] if r else "") if not isinstance(r, str) else r
+    r = win.create_file_dialog(open_t, directory=init, allow_multiple=True)
+    return list(r or [])
+
+
+def _ask(kind: str, start: str = "", title: str = ""):
+    """이 PC 의 폴더·파일 고르기 창 (윈도 기본 창). 한 번에 하나만 띄운다.
+    tkinter 창은 만든 스레드 안에서 열고 닫는다 (exe 로 묶여도 그대로 동작)."""
+    if not _dialog_lock.acquire(blocking=False):
+        raise HTTPException(409, "이미 고르기 창이 열려 있습니다.")
+    try:
+        win = _app_window()
+        if win is not None:
+            return _ask_webview(win, kind, start, title)
+        import tkinter
+        from tkinter import filedialog
+        root = tkinter.Tk()
+        root.withdraw()
+        root.attributes("-topmost", True)
+        try:
+            init = start if start and Path(start).exists() else None
+            if init and Path(init).is_file():
+                init = str(Path(init).parent)
+            if kind == "dir":
+                return filedialog.askdirectory(parent=root, initialdir=init, title=title) or ""
+            return list(filedialog.askopenfilenames(parent=root, initialdir=init, title=title) or [])
+        finally:
+            root.destroy()
+    finally:
+        _dialog_lock.release()
+
+
+@app.post("/api/kanban/pickdir")
+def kanban_pickdir(req: KPick):
+    """연결할 폴더 고르기 창."""
+    path = _ask("dir", req.start, "연결할 옵시디언 폴더")
+    return {"path": str(Path(path)) if path else ""}
+
+
+# ---------- PC 안의 파일: 고르기 · 기본 프로그램으로 열기 ----------
+# 메모에서 누르는 링크라서, 실행 파일·스크립트(누르면 프로그램이 돌아가는 것)와 네트워크 경로는 열지 않는다
+BLOCKED_EXT = {
+    ".exe", ".com", ".bat", ".cmd", ".msi", ".msp", ".mst", ".ps1", ".psm1", ".psd1", ".ps1xml", ".psc1", ".vb", ".vbs", ".vbe",
+    ".js", ".jse", ".ws", ".wsf", ".wsh", ".wsc", ".hta", ".scr", ".pif", ".cpl", ".lnk", ".url", ".reg", ".jar", ".dll", ".sys",
+    ".application", ".appref-ms", ".gadget", ".msc", ".inf", ".scf", ".chm", ".settingcontent-ms", ".library-ms", ".appx",
+    ".appxbundle", ".msix", ".msixbundle", ".iso", ".img", ".vhd", ".vhdx", ".py", ".pyw", ".sh", ".xll", ".diagcab", ".search-ms",
+}
+
+
+def _local_path(raw: str) -> Path:
+    """file:///C:/… · C:\… → 이 PC 의 경로. 네트워크(\\서버\…) 경로는 막는다."""
+    from urllib.parse import unquote, urlsplit
+    s = (raw or "").strip()
+    if s.lower().startswith("file:"):
+        u = urlsplit(s)
+        if u.netloc and u.netloc.lower() not in ("", "localhost"):
+            raise HTTPException(400, "네트워크 경로는 열 수 없습니다.")
+        s = unquote(u.path)
+        if re.match(r"^/[A-Za-z]:", s):
+            s = s[1:]
+    s = s.replace("/", "\\")
+    if s.startswith("\\\\") or not re.match(r"^[A-Za-z]:\\", s):
+        raise HTTPException(400, "이 PC 의 드라이브 경로(C:\\…)만 열 수 있습니다.")
+    return Path(s)
+
+
+class KOpen(BaseModel):
+    path: str | None = None     # file:///C:/… 또는 C:\…
+    name: str | None = None     # [[보고서.hwpx]] — 보관함에서 이름으로 찾기
+    folder: str | None = None   # name 을 찾을 때 기준 폴더
+    reveal: bool = False        # 파일 대신 들어 있는 폴더를 탐색기로
+
+
+@app.post("/api/files/open")
+def files_open(req: KOpen, board: str | None = None):
+    if req.name and re.match(r"^[A-Za-z]:[\\/]", req.name.strip()):
+        p = _local_path(req.name.split("|")[0].strip())
+    elif req.name:
+        k = kb(board)
+        p = run(lambda: k.find_file(req.name, req.folder))
+    else:
+        p = _local_path(req.path or "")
+    if not p.exists():
+        raise HTTPException(404, f"파일이 없습니다: {p}")
+    if req.reveal:
+        import subprocess
+        subprocess.Popen(["explorer", "/select,", str(p)])
+        return {"ok": True, "path": str(p)}
+    if p.is_file() and p.suffix.lower() in BLOCKED_EXT:
+        raise HTTPException(400, f"실행 파일·스크립트({p.suffix})는 메모 링크로 열지 않습니다. 탐색기에서 직접 열어 주세요.")
+    try:
+        os.startfile(str(p))   # 확장자에 연결된 기본 프로그램 (한글·엑셀 …)
+    except OSError as e:
+        raise HTTPException(500, f"열지 못했습니다: {e}")
+    return {"ok": True, "path": str(p)}
+
+
+@app.post("/api/files/pick")
+def files_pick(req: KPick):
+    """메모에 링크로 넣을 파일 고르기 (여러 개)."""
+    return {"paths": [str(Path(x)) for x in _ask("files", req.start, "링크로 넣을 파일")]}
 
 
 @app.get("/api/kanban")
-def kanban_board():
-    return run(kanban.board)
+def kanban_board(board: str | None = None):
+    k = kb(board)
+    return run(k.board)
 
 
 @app.get("/api/kanban/card")
-def kanban_card(id: str):
-    return run(lambda: kanban.get(id))
+def kanban_card(id: str, board: str | None = None):
+    k = kb(board)
+    return run(lambda: k.get(id))
 
 
 class KCreate(BaseModel):
@@ -551,8 +1055,9 @@ class KCreate(BaseModel):
 
 
 @app.post("/api/kanban/card")
-def kanban_create(req: KCreate):
-    return {"id": run(lambda: kanban.create(req.folder, req.title, req.templateKeys, req.props, req.content))}
+def kanban_create(req: KCreate, board: str | None = None):
+    k = kb(board)
+    return {"id": run(lambda: k.create(req.folder, req.title, req.templateKeys, req.props, req.content))}
 
 
 class KUpdate(BaseModel):
@@ -562,14 +1067,16 @@ class KUpdate(BaseModel):
 
 
 @app.patch("/api/kanban/card")
-def kanban_update(id: str, req: KUpdate):
-    new_id, token = run(lambda: kanban.update(id, req.title, req.content, req.props))
+def kanban_update(id: str, req: KUpdate, board: str | None = None):
+    k = kb(board)
+    new_id, token = run(lambda: k.update(id, req.title, req.content, req.props))
     return {"id": new_id, "token": token}
 
 
 @app.delete("/api/kanban/card")
-def kanban_delete(id: str):
-    return {"token": run(lambda: kanban.delete(id))}
+def kanban_delete(id: str, board: str | None = None):
+    k = kb(board)
+    return {"token": run(lambda: k.delete(id))}
 
 
 class KMove(BaseModel):
@@ -579,8 +1086,9 @@ class KMove(BaseModel):
 
 
 @app.post("/api/kanban/move")
-def kanban_move(req: KMove):
-    return {"id": run(lambda: kanban.move(req.id, req.folder, req.index))}
+def kanban_move(req: KMove, board: str | None = None):
+    k = kb(board)
+    return {"id": run(lambda: k.move(req.id, req.folder, req.index))}
 
 
 class KOrder(BaseModel):
@@ -589,8 +1097,9 @@ class KOrder(BaseModel):
 
 
 @app.post("/api/kanban/order")
-def kanban_order(req: KOrder):
-    run(lambda: kanban.set_order(req.folder, req.ids))
+def kanban_order(req: KOrder, board: str | None = None):
+    k = kb(board)
+    run(lambda: k.set_order(req.folder, req.ids))
     return {"ok": True}
 
 
@@ -598,9 +1107,36 @@ class KToken(BaseModel):
     token: str
 
 
+@app.get("/api/kanban/versions")
+def kanban_versions(id: str, board: str | None = None):
+    """메모의 이전 버전 목록 (고칠 때마다 남긴 백업, 30일)."""
+    k = kb(board)
+    return {"versions": run(lambda: k.versions(id))}
+
+
+@app.get("/api/kanban/version")
+def kanban_version(token: str, board: str | None = None):
+    k = kb(board)
+    text = run(lambda: k.version(token))
+    from .kanban import split_fm
+    props, _, body = split_fm(text)
+    return {"content": text, "body": body, "props": props}
+
+
+class KVersion(BaseModel):
+    token: str
+
+
+@app.post("/api/kanban/version/restore")
+def kanban_version_restore(req: KVersion, id: str, board: str | None = None):
+    k = kb(board)
+    return {"ok": True, "backup": run(lambda: k.restore_version(id, req.token))}
+
+
 @app.post("/api/kanban/restore")
-def kanban_restore(req: KToken):
-    return {"ok": True, "id": run(lambda: kanban.restore(req.token))}
+def kanban_restore(req: KToken, board: str | None = None):
+    k = kb(board)
+    return {"ok": True, "id": run(lambda: k.restore(req.token))}
 
 
 class KPropOrder(BaseModel):
@@ -608,9 +1144,22 @@ class KPropOrder(BaseModel):
 
 
 @app.put("/api/kanban/proporder")
-def kanban_prop_order(req: KPropOrder):
-    run(lambda: kanban.set_prop_order(req.keys))
+def kanban_prop_order(req: KPropOrder, board: str | None = None):
+    k = kb(board)
+    run(lambda: k.set_prop_order(req.keys))
     return {"ok": True}
+
+
+class KPropRename(BaseModel):
+    old: str
+    new: str
+
+
+@app.post("/api/kanban/prop/rename")
+def kanban_prop_rename(req: KPropRename, board: str | None = None):
+    """속성 이름 바꾸기: 이 보드의 모든 메모에서."""
+    k = kb(board)
+    return {"count": run(lambda: k.rename_prop(req.old, req.new))}
 
 
 class KSchema(BaseModel):
@@ -621,13 +1170,15 @@ class KSchema(BaseModel):
 
 
 @app.put("/api/kanban/schema")
-def kanban_schema(req: KSchema):
-    return {"schema": run(lambda: kanban.set_schema(req.key, req.type, req.options, req.colors))}
+def kanban_schema(req: KSchema, board: str | None = None):
+    k = kb(board)
+    return {"schema": run(lambda: k.set_schema(req.key, req.type, req.options, req.colors))}
 
 
 @app.get("/api/kanban/pages")
-def kanban_pages():
-    return {"vault": str(kanban.vault), "pages": run(kanban.pages)}
+def kanban_pages(board: str | None = None):
+    k = kb(board)
+    return {"vault": str(k.vault), "pages": run(k.pages)}
 
 
 class KVault(BaseModel):
@@ -635,28 +1186,23 @@ class KVault(BaseModel):
 
 
 @app.put("/api/kanban/vault")
-def kanban_vault(req: KVault):
-    run(lambda: kanban.set_vault(req.vault))
-    return {"ok": True, "vault": str(kanban.vault)}
-
-
-class KRoot(BaseModel):
-    root: str
-
-
-@app.put("/api/kanban/root")
-def kanban_root(req: KRoot):
-    run(lambda: kanban.set_root(req.root))
-    return {"ok": True}
+def kanban_vault(req: KVault, board: str | None = None):
+    k = kb(board)
+    run(lambda: k.set_vault(req.vault))
+    return {"ok": True, "vault": str(k.vault)}
 
 
 class KColumn(BaseModel):
     name: str
+    parent: str | None = None
 
 
 @app.post("/api/kanban/column")
-def kanban_column(req: KColumn):
-    return {"name": run(lambda: kanban.add_column(req.name))}
+def kanban_column(req: KColumn, board: str | None = None):
+    k = kb(board)
+    if req.parent is not None:   # 사이드바: 아무 폴더 아래 새 폴더
+        return {"name": run(lambda: k.add_folder(req.parent, req.name))}
+    return {"name": run(lambda: k.add_column(req.name))}
 
 
 # ---------- 휴지통 (캘린더·할 일) + 30일 지난 백업 정리 ----------
@@ -692,7 +1238,7 @@ def trash_list():
                     cal.append(it)
             except Exception:
                 continue
-    return {"calendar": cal, "kanban": kanban.trash_list(), "keepDays": 30}
+    return {"calendar": cal, "kanban": boards.first().trash_list(), "keepDays": 30}
 
 
 @app.delete("/api/trash")
@@ -702,7 +1248,7 @@ def trash_forget(kind: str, token: str):
     if kind == "calendar":
         (TRASH / f"{token}.json").unlink(missing_ok=True)
     else:
-        run(lambda: kanban.trash_forget(token))
+        run(lambda: boards.first().trash_forget(token))
     return {"ok": True}
 
 
@@ -715,7 +1261,7 @@ def purge_loop():
                 for p in TRASH.iterdir():
                     if p.is_file() and p.stat().st_mtime < limit:
                         p.unlink(missing_ok=True)
-            kanban.purge(30)
+            boards.first().purge(30)
         except Exception:
             pass
         time.sleep(24 * 3600)

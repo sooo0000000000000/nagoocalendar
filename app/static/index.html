@@ -4,6 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>월간 일정</title>
+<link rel="icon" href="/static/icon.svg?v=19" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/static/icon-180.png?v=19">
 <script>
   // 다른 PC 에서 저장한 환경설정을 먼저 받아 온다 (서버 data/settings.json)
   try {
@@ -32,13 +34,14 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@500&display=swap">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.min.css">
-<link rel="stylesheet" href="/static/style.css">
-<link rel="stylesheet" href="/static/parts.css">
+<link rel="stylesheet" href="/static/style.css?v=18">
+<link rel="stylesheet" href="/static/parts.css?v=18">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/easymde@2.18.0/dist/easymde.min.css">
-<link rel="stylesheet" href="/static/kanban.css">
+<link rel="stylesheet" href="/static/kanban.css?v=18">
 </head>
 <body>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></symbol>
   <symbol id="i-panel" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M9 3v18"/></symbol>
   <symbol id="i-left" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></symbol>
   <symbol id="i-right" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></symbol>
@@ -66,25 +69,43 @@
     예전 버전의 서버가 돌고 있어 검색·수정이 안 됩니다. 검은 서버 창(run.bat)을 닫고 run.bat 을 다시 실행해 주세요
   </div>
   <header class="top">
-    <button class="icon-btn" id="open-side" aria-label="메뉴 열기" aria-expanded="false" aria-controls="side">
-      <svg class="ic"><use href="#i-panel"/></svg>
+    <button class="icon-btn" id="open-side" aria-label="설정 열기" title="설정" aria-expanded="false" aria-controls="side">
+      <svg class="ic"><use href="#i-gear"/></svg>
     </button>
     <div class="view-switch seg" id="view-switch" role="tablist" aria-label="화면" title="\ 키로 전환">
       <button type="button" data-view="cal" role="tab">캘린더</button>
       <button type="button" data-view="kanban" role="tab">할 일</button>
     </div>
     <div class="kb-head kb-only">
-      <span class="kb-count" id="kb-count"></span>
+  <!-- 할 일 도구 막대: 캘린더/할 일 단추와 같은 줄 (세로 가운데 맞춤) -->
+    <div class="kb-toolbar">
+      <div class="kb-search">
+        <svg class="ic"><use href="#i-search"/></svg>
+        <input id="kb-q" placeholder="카드 검색  ( / )" autocomplete="off" aria-label="카드 검색">
+      </div>
+      <button type="button" class="btn ghost small" id="kb-filter-btn"><svg class="ic"><use href="#i-filter"/></svg>필터<span class="badge"></span></button>
+      <button type="button" class="btn ghost small" id="kb-sort-btn" title="정렬 기준 (여러 개를 우선순위대로)"><svg class="ic"><use href="#i-sort"/></svg><span class="lbl">직접 정렬</span><span class="badge"></span></button>
+      <label class="kb-select"><span id="kb-group-lbl">열 기준</span><select id="kb-group" aria-label="열 기준"></select></label>
+      <span class="kb-spacer"></span>
+      <button type="button" class="icon-btn" id="kb-trash" title="휴지통" aria-label="휴지통"><svg class="ic"><use href="#i-trash"/></svg></button>
+    <button type="button" class="icon-btn" id="kb-opt-btn" title="보기 옵션" aria-label="보기 옵션"><svg class="ic"><use href="#i-sliders"/></svg></button>
+      <div class="kb-new-group">
+        <button type="button" class="btn primary" id="kb-new"><svg class="ic"><use href="#i-plus"/></svg><span class="lbl">카드 추가</span></button>
+        <button type="button" class="btn primary" id="kb-new-more" title="속성값을 정해서 추가 ( ] )" aria-label="속성값을 정해서 추가" aria-haspopup="true"><svg class="ic"><use href="#i-down"/></svg></button>
+      </div>
+    </div>
     </div>
     <div class="cal-only month">
-      <button class="month-btn" id="month-btn" aria-haspopup="dialog" aria-expanded="false" title="연/월 이동">
-        <span class="numeral" id="numeral">11</span>
-        <span class="year" id="year">2026년<svg class="ic"><use href="#i-down"/></svg></span>
-      </button>
+      <div class="month-nav">
+        <button class="icon-btn" id="prev" aria-label="이전 달" title="이전 달"><svg class="ic"><use href="#i-left"/></svg></button>
+        <button class="month-btn" id="month-btn" aria-haspopup="dialog" aria-expanded="false" title="연/월 이동">
+          <span class="numeral" id="numeral">11</span>
+          <span class="year" id="year">2026년<svg class="ic"><use href="#i-down"/></svg></span>
+        </button>
+        <button class="icon-btn" id="next" aria-label="다음 달" title="다음 달"><svg class="ic"><use href="#i-right"/></svg></button>
+      </div>
       <div class="nav">
-        <button class="icon-btn" id="prev" aria-label="이전 달"><svg class="ic"><use href="#i-left"/></svg></button>
         <button class="text-btn" id="today">오늘</button>
-        <button class="icon-btn" id="next" aria-label="다음 달"><svg class="ic"><use href="#i-right"/></svg></button>
       </div>
       <div class="picker" id="picker" hidden>
         <div class="picker-year">
@@ -121,24 +142,20 @@
     </aside>
   </div>
   <section class="kanban" id="kanban" hidden aria-label="할 일 칸반">
-    <div class="kb-toolbar">
-      <div class="kb-search">
-        <svg class="ic"><use href="#i-search"/></svg>
-        <input id="kb-q" placeholder="카드 검색  ( / )" autocomplete="off" aria-label="카드 검색">
+    <nav class="kb-tree" id="kb-tree" aria-label="연결한 폴더와 메모">
+      <div class="kb-tree-head">
+        <span>폴더</span>
+        <button type="button" class="icon-btn tiny" id="kb-tree-hide" title="사이드바 숨기기 ( Ctrl+\ )" aria-label="사이드바 숨기기"><svg class="ic"><use href="#i-left"/></svg></button>
       </div>
-      <button type="button" class="btn ghost small" id="kb-filter-btn"><svg class="ic"><use href="#i-filter"/></svg>필터<span class="badge"></span></button>
-      <button type="button" class="btn ghost small" id="kb-sort-btn" title="정렬 기준 (여러 개를 우선순위대로)"><svg class="ic"><use href="#i-sort"/></svg><span class="lbl">직접 정렬</span><span class="badge"></span></button>
-      <label class="kb-select"><span>열 기준</span><select id="kb-group" aria-label="열 기준"></select></label>
-      <span class="kb-spacer"></span>
-      <button type="button" class="icon-btn" id="kb-trash" title="휴지통" aria-label="휴지통"><svg class="ic"><use href="#i-trash"/></svg></button>
-    <button type="button" class="icon-btn" id="kb-opt-btn" title="보기 옵션" aria-label="보기 옵션"><svg class="ic"><use href="#i-sliders"/></svg></button>
-      <div class="kb-new-group">
-        <button type="button" class="btn primary" id="kb-new"><svg class="ic"><use href="#i-plus"/></svg>카드 추가</button>
-        <button type="button" class="btn primary" id="kb-new-more" title="속성값을 정해서 추가 ( ] )" aria-label="속성값을 정해서 추가" aria-haspopup="true"><svg class="ic"><use href="#i-down"/></svg></button>
-      </div>
-    </div>
+      <div class="kb-tree-body" id="kb-tree-body"></div>
+      <div class="kb-tree-rz" id="kb-tree-rz" role="separator" aria-orientation="vertical" aria-label="사이드바 너비" tabindex="0" title="끌어서 너비 조절 · 두 번 누르면 처음대로"></div>
+      <button type="button" class="kb-tree-add" id="kb-tree-add"><svg class="ic"><use href="#i-plus"/></svg><span>폴더 연결</span></button>
+    </nav>
+    <div class="kb-main" id="kb-main">
+    <div class="kb-boards" id="kb-boards" role="tablist" aria-label="연결한 옵시디언 폴더"></div>
     <div class="kb-views" id="kb-views"></div>
     <div class="kb-board" id="kb-board"></div>
+    </div>
   </section>
 </div>
 
@@ -146,9 +163,11 @@
 <div class="kb-pop" id="kb-filter-pop" hidden></div>
 <div class="kb-pop" id="kb-sort-pop" hidden></div>
 <div class="kb-pop" id="kb-new-pop" hidden></div>
-<div class="kb-pop" id="kb-preset-pop" hidden></div>
 <div class="kb-pop" id="kb-opt-pop" hidden></div>
 <div class="kb-pop" id="kb-col-pop" hidden></div>
+<div class="kb-pop-scrim" aria-hidden="true"></div>
+<div class="kb-pop" id="kb-board-pop" hidden role="dialog" aria-label="연결한 폴더 설정"></div>
+<div class="kb-pop kb-tree-pop" id="kb-tree-pop" hidden></div>
 
 <dialog id="trash-dlg" class="trash-dlg">
   <div class="trash-inner">
@@ -164,8 +183,12 @@
 <dialog id="kb-dlg" class="kb-dlg">
   <form id="kb-form" method="dialog">
     <div class="dlg-head">
+      <button type="button" class="icon-btn kb-page-only" id="kb-back" title="뒤로 (Esc)" aria-label="뒤로"><svg class="ic"><use href="#i-left"/></svg></button>
+      <nav class="kb-crumb kb-page-only" id="kb-crumb" aria-label="위치"></nav>
       <select name="folder" class="kb-folder" aria-label="열(폴더)"></select>
       <div class="dlg-head-actions">
+        <button type="button" class="kb-ai-btn" id="kb-ai" aria-pressed="true" title="제목을 비우고 닫으면 AI가 내용을 요약해 제목을 붙여요 (설정에서도 바꿀 수 있어요)"><svg class="ic" viewBox="0 0 24 24"><path d="M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/></svg>AI 제목</button>
+        <button type="button" class="icon-btn" id="kb-history" title="이전 버전 보기 · 되돌리기" aria-label="이전 버전"><svg class="ic" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg></button>
         <a class="icon-btn" id="kb-open-obs" title="옵시디언에서 열기" aria-label="옵시디언에서 열기"><svg class="ic"><use href="#i-obsidian"/></svg></a>
           <button type="button" class="icon-btn" id="kb-x" aria-label="닫기"><svg class="ic"><use href="#i-x"/></svg></button>
       </div>
@@ -234,10 +257,10 @@
 </dialog>
 
 <div class="scrim" id="scrim"></div>
-<aside class="side" id="side" aria-label="설정" inert>
+<aside class="side" id="side" aria-label="설정" role="dialog" aria-modal="true" inert>
   <div class="side-head">
-    <span class="side-title"><span class="cal-only">캘린더</span><span class="kb-only">할 일</span></span>
-    <button class="icon-btn" id="close-side" aria-label="메뉴 닫기"><svg class="ic"><use href="#i-x"/></svg></button>
+    <span class="side-title">설정 · <span class="cal-only">캘린더</span><span class="kb-only">할 일</span></span>
+    <button class="icon-btn" id="close-side" aria-label="설정 닫기"><svg class="ic"><use href="#i-x"/></svg></button>
   </div>
 
   <section class="cal-only">
@@ -263,6 +286,18 @@
     <h3>구글</h3>
     <ul class="cals" id="cals-google"></ul>
     <div class="connect" id="google-connect" hidden></div>
+  </section>
+  <section class="cal-only">
+    <h3>할 일 카드</h3>
+    <ul class="cals" id="cals-kanban"></ul>
+    <p class="hint">할 일 메모의 날짜 속성(마감일 · 날짜 등)을 달력에 보여요. 누르면 그 카드가 열려요. 생성일 · 수정일은 빼요</p>
+  </section>
+
+  <section>
+    <h3>AI</h3>
+    <label class="row-toggle"><span>할 일 빈 제목을 AI가 요약해 붙이기</span><input type="checkbox" class="switch" id="ai-title"></label>
+    <label class="field side-field"><span>통화 · 면담 상대를 넣을 속성</span><input id="ai-person-prop" list="ai-person-props" autocomplete="off" placeholder="비우면 넣지 않아요 (예: 담당자)"><datalist id="ai-person-props"></datalist></label>
+    <p class="hint" id="ai-title-hint">제목을 비우고 닫으면 내용을 요약해 제목을 붙여요. 통화 메모라면 상대 · 일시 · 용건을 담아요. 카드 화면의 'AI 제목' 단추로도 켜고 끌 수 있어요</p>
   </section>
 
   <section class="cal-only">
@@ -312,6 +347,14 @@
     <button type="button" class="btn ghost small side-trash" id="open-trash"><svg class="ic"><use href="#i-trash"/></svg>지운 일정·메모 보기</button>
   </section>
 
+  <section class="hk-sec">
+    <h3>프로그램</h3>
+    <div id="hk"></div>
+  </section>
+  <section class="bk-sec">
+    <h3>옵시디언 백업 (Git)</h3>
+    <div id="bk"></div>
+  </section>
   <section>
     <h3>설정 저장</h3>
     <p class="hint">설정은 바뀔 때마다 이 폴더의 data/settings.json 에 저장됩니다. 폴더를 OneDrive 같은 곳에 두면 다른 PC 에서도 그대로 이어집니다</p>
@@ -327,8 +370,11 @@
     <div class="dlg-head">
       <span class="dlg-kicker" id="dlg-kicker">새 일정</span>
       <div class="dlg-head-actions">
+        <button type="button" class="btn ghost small" id="tpl-btn" title="자주 쓰는 일정 모양 저장 · 불러오기" aria-haspopup="true">템플릿</button>
+        <button type="button" class="btn ghost small" id="dup-btn" title="이 일정과 같은 내용으로 새 일정 만들기 (달력에서는 Ctrl 을 누른 채 끌면 복사)" hidden>복제</button>
         <button type="button" class="btn ghost small" id="cancel-x">닫기</button>
-        <button type="button" class="btn primary small" id="save-top">저장</button>
+        <button type="button" class="btn primary small" id="save-top" title="저장 (Ctrl+S)">저장</button>
+        <div class="tpl-pop" id="tpl-pop" hidden></div>
       </div>
     </div>
     <div class="title-row">
@@ -414,7 +460,7 @@
       <button type="button" class="btn danger" id="delete" hidden>삭제</button>
       <a class="text-link" id="open-origin" target="_blank" rel="noopener" hidden>구글 캘린더에서 열기</a>
       <button type="button" class="btn ghost" id="cancel">닫기</button>
-      <button type="submit" class="btn primary" id="save">저장</button>
+      <button type="submit" class="btn primary" id="save" title="저장 (Ctrl+S)">저장</button>
     </div>
   </form>
 </dialog>
@@ -505,9 +551,13 @@
 
 <div class="alarm-cards" id="alarm-cards" aria-live="assertive"></div>
 <div class="toast" id="toast" role="status" hidden><span id="toast-msg"></span><button type="button" id="toast-act" hidden></button><button type="button" class="toast-x" id="toast-x" aria-label="알림 닫기"><svg class="ic"><use href="#i-x"/></svg></button></div>
-<script src="/static/app.js"></script>
+<script src="/static/app.js?v=18"></script>
 <script src="https://cdn.jsdelivr.net/npm/easymde@2.18.0/dist/easymde.min.js"></script>
-<script src="/static/livemd.js"></script>
-<script src="/static/kanban.js"></script>
+<script src="/static/livemd.js?v=18"></script>
+<script src="/static/kanban.js?v=18"></script>
+<script src="/static/backup.js?v=18"></script>
+<script src="/static/hotkey.js?v=19"></script>
+<script src="/static/palette.js?v=1"></script>
+<script src="/static/shortcuts.js?v=1"></script>
 </body>
 </html>

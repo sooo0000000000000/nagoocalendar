@@ -8,3 +8,7 @@ __pycache__/
 gitignore에 제외/
 # 옵시디언 할 일 목록 (개인 메모·설정)
 obsidian data/
+# 실행 파일 만들기 결과 (tools/build_app.py)
+build/
+프로그램/
+.pytest_cache/
