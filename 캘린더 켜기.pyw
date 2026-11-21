@@ -33,10 +33,8 @@ if alive():
     sys.exit(0)
 
 (ROOT / "data").mkdir(exist_ok=True)
-logging.basicConfig(filename=ROOT / "data" / "server.log", level=logging.INFO, encoding="utf-8",
-                    format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-# pythonw 에는 콘솔이 없어서 print 가 실패하지 않도록 기록 파일로 돌린다
-sys.stdout = sys.stderr = open(ROOT / "data" / "server.log", "a", encoding="utf-8", buffering=1)
+from app.logs import setup as setup_log  # noqa: E402  (1MB 마다 넘기고 3개까지만 · print 도 여기로)
+setup_log(ROOT / "data" / "server.log")
 
 import uvicorn  # noqa: E402
 

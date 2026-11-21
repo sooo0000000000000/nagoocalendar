@@ -22,6 +22,10 @@ class Store:
                 );
                 CREATE INDEX IF NOT EXISTS ix_ne_range ON naver_event(start, end);
                 CREATE TABLE IF NOT EXISTS google_done (key TEXT PRIMARY KEY);
+                -- 네이버가 완료 표시를 받지 않는 일정(네이버 예약 등): 이 대시보드에서만 완료로 보인다
+                CREATE TABLE IF NOT EXISTS naver_done (href TEXT PRIMARY KEY);
+                -- 구글에서 받은 일정 저장본 (인터넷이 안 될 때 이것을 보여 준다)
+                CREATE TABLE IF NOT EXISTS google_cache (key TEXT PRIMARY KEY, ts REAL, data TEXT);
                 """
             )
             have = {r[1] for r in self.db.execute("PRAGMA table_info(naver_event)")}

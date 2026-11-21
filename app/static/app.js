@@ -1,8 +1,8 @@
-const API_VERSION = 15;   // server.py 의 API_VERSION 과 같아야 한다
+const API_VERSION = 18;   // server.py 의 API_VERSION 과 같아야 한다
 const $ = (s) => document.querySelector(s);
 // 환경설정 키: 바뀌면 서버(data/settings.json)에도 저장해서 다른 PC 에서 이어 쓴다
 const SETTING_KEYS = ["hiddenCals", "calColors", "catSettings", "themeMode", "accent", "paper", "hideDone", "doneLast",
-  "notifyNaver", "notifyGoogle", "fullWeeks", "searchCals", "lastCal", "spanMulti", "defaultCal", "dayWidth", "kanban", "appView", "fontPreset", "fontCss", "fontName", "userFonts"];
+  "notifyNaver", "notifyGoogle", "fullWeeks", "allWeeksOpen", "eventTemplates", "searchCals", "lastCal", "spanMulti", "defaultCal", "dayWidth", "kanban", "kanbanBoards", "kanbanBoard", "appView", "fontPreset", "fontCss", "fontName", "userFonts", "aiTitle", "aiPersonProp"];
 let saveTimer = null;
 function saveSettingsNow() {
   clearTimeout(saveTimer); saveTimer = null;
@@ -75,10 +75,6 @@ function luminance(hex) {
   const n = parseInt(m[1], 16), lin = (c) => { c /= 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; };
   return 0.2126 * lin(n >> 16) + 0.7152 * lin((n >> 8) & 255) + 0.0722 * lin(n & 255);
 }
-function inkMix(hex) {   // 라이트 모드: 이 비율만큼 원래 색 (나머지는 글씨색)
-  const L = luminance(hex); if (L === null) return "100%";
-  return L > 0.75 ? "40%" : L > 0.6 ? "58%" : L > 0.45 ? "80%" : "100%";
-}
 function inkMixDark(hex) {
   // 다크 모드: 어두운 바탕과의 명암비가 4.5:1 이 안 되는 색만, 밝은 글씨색(#efe9de)을
   // 필요한 만큼만 섞어 올린다. 읽히는 색은 100% 그대로
@@ -119,19 +115,36 @@ function paletteGrid(selected, onPick, { pickUnnamed = false } = {}) {
 
 const colorOf = (ev) => (ev.category ? catColor(ev.category) : calColors[calKey(ev)] || ev.color);
 
+// 링크로 열어도 되는 주소만 (javascript: 같은 주소는 막는다)
+function safeUrl(u) {
+  const s = String(u ?? "").trim();
+  return /^(https?:|mailto:|obsidian:)/i.test(s) ? s : null;
+}
+
 async function api(path, opts = {}) {
   const r = await fetch(path, { headers: { "Content-Type": "application/json" }, ...opts });
+  // 서버를 다시 켜면 접근 토큰이 바뀐다 → 화면을 한 번 새로 열어 새 토큰을 받는다
+  if (r.status === 401 && !sessionStorage.getItem("tokenReload")) { sessionStorage.setItem("tokenReload", "1"); location.reload(); }
+  if (r.ok) sessionStorage.removeItem("tokenReload");
   const body = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(body.detail || `오류 ${r.status}`);
   return body;
 }
 
+// 알림: 팝업 창(모달)이 열려 있어도 그 위에 보이도록 맨 위층(popover)에 띄운다
+function toastShow(t, on) {
+  t.hidden = !on;
+  if (!t.showPopover) return;
+  if (!t.hasAttribute("popover")) t.setAttribute("popover", "manual");
+  try { t.hidePopover(); } catch {}
+  if (on) try { t.showPopover(); } catch {}
+}
 function toast(msg, { action, onAction, ms } = {}) {
   const t = $("#toast"), b = $("#toast-act");
-  $("#toast-msg").textContent = msg; t.hidden = false;
+  $("#toast-msg").textContent = msg; toastShow(t, true);
   b.hidden = !action;
-  if (action) { b.textContent = action; b.onclick = () => { t.hidden = true; onAction(); }; }
-  clearTimeout(toast._t); toast._t = setTimeout(() => (t.hidden = true), ms || (action ? 8000 : 3500));
+  if (action) { b.textContent = action; b.onclick = () => { toastShow(t, false); onAction(); }; }
+  clearTimeout(toast._t); toast._t = setTimeout(() => toastShow(t, false), ms || (action ? 8000 : 3500));
 }
 
 // ---------- 테마 ----------
@@ -239,7 +252,7 @@ let loadSeq = 0;
 let shownRange = null;   // 지금 화면에 그린 달
 function showRange(range) {
   const c = monthCache.get(range) || {};
-  events = [...(c.naver || []), ...(c.google || [])];
+  events = [...(c.naver || []), ...(c.google || []), ...(c.kanban || [])];
   if (c.holidays) holidays = new Map(c.holidays.map((h) => [h.date, h]));
   indexByDay();
   render();
@@ -254,6 +267,7 @@ async function fetchRange(range, { fresh = false, show = false, seq = 0 } = {}) 
       c.google = r.events;
       if (stillShowing()) { showRange(range); if (r.errors.length) toast(r.errors.join(" / ")); }
     }),
+    api(`/api/events?${range}&sources=kanban`).then((r) => { c.kanban = r.events; if (stillShowing()) showRange(range); }),
     c.holidays ? Promise.resolve() : api(`/api/holidays?${range}`).then((r) => { c.holidays = r.days; if (stillShowing()) showRange(range); }),
   ];
   const res = await Promise.allSettled(jobs);
@@ -336,8 +350,8 @@ async function loadCalendars() {
   }
   dsel.value = store.get("defaultCal", "") || "";
   dsel.onchange = () => store.set("defaultCal", dsel.value || null);
-  for (const src of ["naver", "google"]) {
-    const ul = $(`#cals-${src}`); ul.innerHTML = "";
+  for (const src of ["naver", "google", "kanban"]) {
+    const ul = $(`#cals-${src}`); if (!ul) continue; ul.innerHTML = "";
     for (const c of calendars.filter((c) => c.source === src)) {
       const key = src + "|" + c.id;
       const label = el("label");
@@ -411,11 +425,18 @@ catForm.onsubmit = (e) => {
 };
 
 // ---------- 그리기 ----------
+// 할 일 카드(날짜 속성)는 체크박스 대신 작은 카드 표시 (완료는 할 일 화면에서)
+function cardMark() {
+  const m = el("span", "card-mark"); m.title = "할 일 카드 · 누르면 카드가 열려요";
+  m.innerHTML = '<svg viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg>';
+  return m;
+}
 function checkbox(ev) {
   const cb = document.createElement("input");
   cb.type = "checkbox"; cb.className = "box"; cb.checked = ev.done; cb.disabled = !ev.canToggle;
   cb.setAttribute("aria-label", `${ev.title} ${ev.done ? "완료 해제" : "완료"}`);
   if (!ev.canToggle) cb.title = "반복 일정은 네이버 캘린더에서 체크";
+  else if (ev.doneLocal) cb.title = "네이버가 완료 표시를 받지 않는 일정(네이버 예약 등)이라 이 대시보드에서만 완료로 보여요";
   cb.onclick = (e) => e.stopPropagation();
   cb.onchange = () => toggleDone(ev, cb.checked, cb);
   return cb;
@@ -431,6 +452,12 @@ function render() {
   const scrollers = [$("#grid"), $(".body"), $("#day-list"), $("main.cal")].filter(Boolean);
   const saved = scrollers.map((x) => [x, x.scrollTop, x.scrollLeft]);
   try { renderInner(); } finally { for (const [x, t, l] of saved) { x.scrollTop = t; x.scrollLeft = l; } }
+  syncDow();
+}
+// 달력에 세로 스크롤바가 생기면 요일 줄도 그만큼 오른쪽을 비워 요일 글자가 날짜 칸 가운데와 맞게
+function syncDow() {
+  const g = $("#grid"), d = $(".dow");
+  if (g && d) d.style.paddingRight = `${g.offsetWidth - g.clientWidth}px`;
 }
 function renderInner() {
   $("#numeral").textContent = pad(view.getMonth() + 1);
@@ -440,14 +467,19 @@ function renderInner() {
   const [start] = gridRange();
   const today = ymd(new Date());
   const weekKeys = [0, 7, 14, 21, 28, 35].map((i) => ymd(addDays(start, i)));
-  const allOpen = weekKeys.every((k) => fullWeeks.has(k));
+  const allOpen = weekKeys.every((k) => weekOpen(k));
+  // 모든 주를 접은 상태: 6주가 화면 높이에 딱 맞게 (스크롤 없이). 칸마다 들어가는 만큼만 보이고 나머지는 'N개 더'
+  const fit = !weekKeys.some((k) => weekOpen(k)) && matchMedia("(min-width: 1101px)").matches;
+  grid.classList.toggle("fit", fit);
+  const rowH = fit ? grid.clientHeight / 6 : 0;
   const wa = $("#wk-all");
   wa.innerHTML = svg(allOpen ? "i-collapse" : "i-expand");
   wa.title = allOpen ? "모든 주 접기" : "모든 주 펼치기"; wa.setAttribute("aria-label", wa.title);
   wa.setAttribute("aria-pressed", String(allOpen));
+  // 모든 주 펼치기/접기: 이 달만이 아니라 모든 달에 같이 (주마다 따로 바꾼 것은 지운다)
   wa.onclick = () => {
-    for (const k of weekKeys) allOpen ? fullWeeks.delete(k) : fullWeeks.add(k);
-    store.set("fullWeeks", [...fullWeeks].slice(-60)); render();
+    allWeeksOpen = !allOpen; fullWeeks.clear();
+    store.set("allWeeksOpen", allWeeksOpen); store.set("fullWeeks", []); render();
   };
   // 여러 날 일정 이어서 보기: 주마다 막대를 줄(lane)에 배치
   const spanOn = $("#span-multi").checked;
@@ -480,11 +512,14 @@ function renderInner() {
   for (let i = 0; i < 42; i++) {
     const d = addDays(start, i), key = ymd(d);
     const wk = ymd(addDays(start, i - (i % 7)));
-    const full = fullWeeks.has(wk);
+    const full = weekOpen(wk);
     const w = Math.floor(i / 7);
-    const laneCount = spanOn ? weekLanes[w].count : 0;
+    // 화면 맞춤: 칸 높이에 들어가는 만큼만 여러 날 막대 줄을 보이고, 나머지는 그날의 'N개 더'로
+    const maxLanes = fit ? Math.max(0, Math.floor((rowH - 12 - 22) / 22)) : Infinity;
+    const laneCount = spanOn ? Math.min(weekLanes[w].count, maxLanes) : 0;
     if (i % 7 === 0 && spanOn) {
       for (const sg of weekLanes[w].segs) {
+        if (sg.lane >= maxLanes) continue;   // 들어가지 않는 줄
         const bar = el("div", "span-bar" + (sg.ev.done ? " done" : "") + (sg.head ? " head" : "") + (sg.tail ? " tail" : ""));
         bar.style.gridRow = String(w + 1);
         bar.style.gridColumn = `${sg.c0 + 2} / ${sg.c1 + 3}`;
@@ -492,13 +527,13 @@ function renderInner() {
         paint(bar, colorOf(sg.ev));
         bar.tabIndex = 0; bar.setAttribute("role", "button");
         bar.title = `${sg.ev.calendarName} · ${sg.ev.title} (${whenText(sg.ev)})`;
-        bar.append(el("span", "ttl", sg.ev.title));
+        bar.append(checkbox(sg.ev), el("span", "ttl", sg.ev.title));   // 여러 날 일정도 완료 체크
         bar.onclick = (e) => { e.stopPropagation(); openEdit(sg.ev); };
         bar.onkeydown = (e) => { if (e.key === "Enter") openEdit(sg.ev); };
         if (sg.ev.canEdit && !sg.ev.recurring) {
           bar.draggable = true;
           const from = eventDays(sg.ev)[0];
-          bar.ondragstart = (e) => { dragging = { ev: sg.ev, from }; e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", sg.ev.title); };
+          bar.ondragstart = (e) => { dragging = { ev: sg.ev, from }; e.dataTransfer.effectAllowed = "copyMove"; e.dataTransfer.setData("text/plain", sg.ev.title); };
           bar.ondragend = () => { dragging = null; document.querySelectorAll(".drop").forEach((c) => c.classList.remove("drop")); };
         }
         grid.append(bar);
@@ -511,7 +546,7 @@ function renderInner() {
       b.setAttribute("aria-label", b.title);
       b.innerHTML = svg(full ? "i-collapse" : "i-expand");
       b.onclick = () => {
-        full ? fullWeeks.delete(wk) : fullWeeks.add(wk);
+        fullWeeks.has(wk) ? fullWeeks.delete(wk) : fullWeeks.add(wk);   // 모든 달 공통 상태와 반대로 둔 주
         store.set("fullWeeks", [...fullWeeks].slice(-60)); render();
       };
       b.style.gridRow = String(w + 1); b.style.gridColumn = "1";
@@ -528,8 +563,13 @@ function renderInner() {
     cell.style.gridRow = String(w + 1); cell.style.gridColumn = String((i % 7) + 2);
     if (laneCount) { const sp = el("div", "lane-space"); sp.style.height = `${laneCount * 22}px`; cell.append(sp); }
     const all = sortDay(byDay.get(key) || []);
-    const list = all.filter((ev) => !isMulti(ev));
-    const cap = Math.max(1, 4 - laneCount);
+    const hiddenBars = spanOn && fit ? weekLanes[w].segs.filter((sg) => sg.lane >= maxLanes && sg.c0 <= i % 7 && i % 7 <= sg.c1).map((sg) => sg.ev) : [];
+    const list = [...hiddenBars, ...all.filter((ev) => !isMulti(ev))];
+    let cap = Math.max(1, 4 - laneCount), slots = Infinity;
+    if (fit) {   // 칸 높이에 들어가는 줄 수 (날짜 줄 · 여러 날 막대 줄을 빼고, 한 줄 22px)
+      slots = Math.max(0, Math.floor((rowH - 12 - 22 - laneCount * 22) / 22));
+      cap = list.length <= slots ? list.length : Math.max(0, slots - 1);
+    }
     for (const ev of full ? list : list.slice(0, cap)) {
       cell.append(makeChip(ev, key));
     }
@@ -537,12 +577,17 @@ function renderInner() {
       const m = el("button", "more", `${list.length - cap}개 더`); m.type = "button";
       m.setAttribute("aria-haspopup", "dialog");
       m.onclick = (e) => { e.stopPropagation(); selected = key; render(); openDayPop(key); };
-      cell.append(m);
+      // 화면 맞춤에서 칸에 한 줄도 남지 않으면(여러 날 막대가 많을 때) 날짜 줄 오른쪽에 붙인다
+      if (fit && slots === 0) { m.classList.add("inline"); numRow.append(m); } else cell.append(m);
     }
     cell.dataset.day = key;
-    cell.ondragover = (e) => { if (dragging) { e.preventDefault(); e.dataTransfer.dropEffect = "move"; cell.classList.add("drop"); } };
+    cell.ondragover = (e) => { if (dragging) { e.preventDefault(); e.dataTransfer.dropEffect = e.ctrlKey ? "copy" : "move"; cell.classList.add("drop"); } };
     cell.ondragleave = (e) => { if (!cell.contains(e.relatedTarget)) cell.classList.remove("drop"); };
-    cell.ondrop = (e) => { e.preventDefault(); cell.classList.remove("drop"); if (dragging) moveEvent(dragging.ev, dragging.from, key); };
+    cell.ondrop = (e) => {   // Ctrl 을 누른 채 놓으면 복사, 아니면 옮기기
+      e.preventDefault(); cell.classList.remove("drop");
+      if (!dragging) return;
+      if (e.ctrlKey) copyEvent(dragging.ev, dragging.from, key); else moveEvent(dragging.ev, dragging.from, key);
+    };
     cell.onclick = () => { selected = key; render(); };
     cell.ondblclick = (e) => { if (!e.target.closest(".chip, .more")) { selected = key; openAdd(key); } };
     grid.append(cell);
@@ -556,7 +601,7 @@ function makeChip(ev, key) {
     chip.draggable = true;
     chip.ondragstart = (e) => {
       dragging = { ev, from: key };
-      e.dataTransfer.effectAllowed = "move";
+      e.dataTransfer.effectAllowed = "copyMove";
       e.dataTransfer.setData("text/plain", ev.title);
       chip.classList.add("dragging");
       closeDayPop();
@@ -567,7 +612,7 @@ function makeChip(ev, key) {
   chip.onkeydown = (e) => { if (e.key === "Enter" && e.target === chip) { e.preventDefault(); openEdit(ev); } };
   paint(chip, colorOf(ev));
   chip.title = `${ev.calendarName} · ${ev.title}` + (ev.memo ? `\n\n${ev.memo}` : "");
-  chip.append(checkbox(ev));
+  chip.append(ev.source === "kanban" ? cardMark() : checkbox(ev));
   if (!ev.allDay) { chip.classList.add("has-t"); chip.append(el("span", "t", hm(new Date(ev.start)))); }
   chip.append(el("span", "ttl", ev.title));
   chip.onclick = (e) => { e.stopPropagation(); closeDayPop(); selected = key; render(); openEdit(ev); };
@@ -601,7 +646,10 @@ async function moveEvent(ev, from, to) {
 
 // 'N개 더' → 그 날짜 칸 옆에 붙는 작은 창
 let popDay = null;
-let fullWeeks = new Set(store.get("fullWeeks", []));   // 펼친 주 (그 주 일요일 날짜)
+// 주 펼치기: 기본은 allWeeksOpen(모든 달 공통), fullWeeks 는 그 반대로 바꾼 주 (그 주 일요일 날짜)
+let allWeeksOpen = store.get("allWeeksOpen", false);
+let fullWeeks = new Set(store.get("fullWeeks", []));
+const weekOpen = (wk) => allWeeksOpen !== fullWeeks.has(wk);
 function openDayPop(key) {
   popDay = key;
   const pop = $("#day-pop");
@@ -625,6 +673,16 @@ $("#day-pop-x").onclick = closeDayPop;
 document.addEventListener("click", (e) => { if (popDay && !e.target.closest("#day-pop, .more, dialog")) closeDayPop(); });
 document.addEventListener("keydown", (e) => { if (e.key === "Escape" && popDay) closeDayPop(); });
 addEventListener("resize", closeDayPop);
+// 창 크기가 바뀌면 (화면 맞춤 달력의) 칸마다 들어가는 일정 수를 다시 센다
+let resizeT = null, lastGridH = 0;
+new ResizeObserver(() => {
+  const g = $("#grid");
+  syncDow();
+  if (!g.classList.contains("fit") || Math.abs(g.clientHeight - lastGridH) < 2) return;   // 화면 맞춤일 때 높이가 바뀌면만
+  lastGridH = g.clientHeight;
+  clearTimeout(resizeT); resizeT = setTimeout(() => { if (document.body.dataset.view !== "kanban") render(); }, 120);
+}).observe($("#grid"));
+addEventListener("resize", () => { clearTimeout(resizeT); resizeT = setTimeout(() => { if (document.body.dataset.view !== "kanban") render(); }, 150); });
 
 function whenText(ev) {
   if (ev.allDay) {
@@ -658,7 +716,7 @@ function agendaItem(ev, { showDate = false } = {}) {
     body.append(memo);
   }
   body.onclick = () => openEdit(ev);
-  li.append(checkbox(ev), body);
+  li.append(ev.source === "kanban" ? cardMark() : checkbox(ev), body);
   return li;
 }
 
@@ -678,9 +736,11 @@ function renderDay() {
 async function toggleDone(ev, done, cb) {
   cb.disabled = true;
   try {
-    await api("/api/done", { method: "POST", body: JSON.stringify({ id: ev.id, done }) });
-    for (const x of events) if (x.id === ev.id) x.done = done;
-    for (const c of monthCache.values()) for (const k of ["naver", "google"]) for (const x of c[k] || []) if (x.id === ev.id) x.done = done;
+    const r = await api("/api/done", { method: "POST", body: JSON.stringify({ id: ev.id, done }) });
+    const local = !!r.local && done;
+    for (const x of events) if (x.id === ev.id) { x.done = done; x.doneLocal = local; }
+    for (const c of monthCache.values()) for (const k of ["naver", "google"]) for (const x of c[k] || []) if (x.id === ev.id) { x.done = done; x.doneLocal = local; }
+    if (r.local) toast(done ? "네이버 예약 같은 일정은 네이버에 완료 표시를 할 수 없어서, 이 대시보드에서만 완료로 보여요" : "완료를 풀었어요 (대시보드에서만 표시하던 일정)", { ms: 5000 });
     indexByDay(); render();
   } catch (err) {
     cb.checked = !done; cb.disabled = false;
@@ -693,6 +753,7 @@ async function refreshStatus() {
   let st;
   try { st = await api("/api/status"); } catch { $("#sync").textContent = "서버 연결 끊김"; return; }
   $("#stale").hidden = st.version === API_VERSION;
+  window.__appAlarms = !!st.appAlarms;
   const n = st.naver;
   let txt = "";
   if (n.state === "syncing") txt = `네이버 불러오는 중 ${n.done}/${n.total}`;
@@ -1058,7 +1119,7 @@ function renderAttachments() {
     const li = el("li");
     li.insertAdjacentHTML("beforeend", svg("i-file"));
     if (editing.source === "google" && a.url) {
-      const link = el("a", null, a.name); link.href = a.url; link.target = "_blank"; link.rel = "noopener";
+      const link = el("a", null, a.name); if (safeUrl(a.url)) link.href = safeUrl(a.url); link.target = "_blank"; link.rel = "noopener";
       li.append(link);
     } else {
       li.append(el("span", "fname", a.name));   // 네이버 첨부 주소는 네이버에 로그인한 화면에서만 열린다
@@ -1100,11 +1161,93 @@ function openAdd(day) {
   syncFormKind(); renderAttachments();
   original = formValues();
   $("#form-err").textContent = "";
+  $("#dup-btn").hidden = true; $("#tpl-btn").hidden = false;
   $("#dlg").showModal();
   f.title.focus();
 }
 
+// ---------- 일정 복제 ----------
+// 보고 있는 일정 내용 그대로 '새 일정'으로 바꾼다 (날짜만 고쳐서 저장하면 추가)
+$("#dup-btn").onclick = () => {
+  const cal = f.cal.value, cat = catValue(), alarms = alarmMinutes();
+  editing = null;
+  fillCalendarSelect(null);
+  if ([...f.cal.options].some((o) => o.value === cal && !o.disabled)) f.cal.value = cal;
+  fillCategoryChips(cat || "");
+  setAlarmRows(alarms);
+  $("#dlg-kicker").textContent = "새 일정 (복제)";
+  $("#dlg-note").hidden = true; $("#open-origin").hidden = true; $("#delete").hidden = true;
+  setFormEnabled(true); syncFormKind(); renderAttachments();
+  original = null;
+  $("#dup-btn").hidden = true; $("#tpl-btn").hidden = false;
+  toast("복제했어요 · 날짜를 바꾸고 저장하면 새 일정으로 추가돼요");
+  f.date.focus();
+};
+// 달력에서 Ctrl 을 누른 채 끌어 놓으면: 그 날짜로 복사
+async function copyEvent(ev, from, to) {
+  const days = Math.round((parseYmd(to) - parseYmd(from)) / 86400000);
+  const cal = calendars.find((c) => c.source === ev.source && c.id === ev.calendarId);
+  if (!cal?.writable) { toast("읽기 전용 캘린더의 일정은 복제 단추로 다른 캘린더에 복사해 주세요"); return; }
+  try {
+    await api("/api/events", { method: "POST", body: JSON.stringify({
+      source: ev.source, calendarId: ev.calendarId, title: ev.title, ...shiftBody(ev, days),
+      location: ev.location || "", memo: ev.memo || "", alarms: ev.alarms || [],
+      category: ev.source === "naver" && ev.category ? { color: ev.category } : null,
+    }) });
+    selected = to; invalidateMonths(); await loadEvents();
+    toast(`'${ev.title}' 일정을 ${parseYmd(to).getMonth() + 1}월 ${parseYmd(to).getDate()}일에 복사했어요`);
+  } catch (err) { toast("복사 실패: " + err.message); }
+}
+
+// ---------- 일정 템플릿 (자주 쓰는 모양: 시간 · 길이 · 캘린더 · 장소 · 메모 · 범주 · 알림) ----------
+const tplPop = $("#tpl-pop");
+function renderTplPop() {
+  tplPop.innerHTML = "";
+  const list = store.get("eventTemplates", []);
+  tplPop.append(el("div", "tpl-title", "템플릿"));
+  if (!list.length) tplPop.append(el("p", "hint", "아직 없어요. 일정 내용을 채운 뒤 아래에서 저장해 두면, 다음부터 한 번에 채워져요"));
+  list.forEach((t, i) => {
+    const row = el("div", "tpl-row");
+    const b = el("button", "tpl-item"); b.type = "button";
+    b.append(el("span", "n", t.name), el("span", "d", [t.allDay ? "종일" : `${t.startTime}~${t.endTime}`, t.days ? `${t.days + 1}일` : "", t.location].filter(Boolean).join(" · ")));
+    b.onclick = () => { applyTemplate(t); tplPop.hidden = true; };
+    const x = el("button", "icon-btn tiny"); x.type = "button"; x.innerHTML = svg("i-x"); x.title = "이 템플릿 지우기"; x.setAttribute("aria-label", `'${t.name}' 템플릿 지우기`);
+    x.onclick = (e) => { e.stopPropagation(); if (!confirm(`'${t.name}' 템플릿을 지울까요?`)) return; const l = store.get("eventTemplates", []); l.splice(i, 1); store.set("eventTemplates", l); renderTplPop(); };
+    row.append(b, x); tplPop.append(row);
+  });
+  const save = el("button", "btn ghost small tpl-save", "+ 지금 내용을 템플릿으로 저장"); save.type = "button";
+  save.onclick = () => {
+    const name = prompt("템플릿 이름 (예: 주간 회의, 출장)", f.title.value.trim());
+    if (!name?.trim()) return;
+    const v = formValues();
+    const days = v.endDate && v.date ? Math.max(0, Math.round((parseYmd(v.endDate) - parseYmd(v.date)) / 86400000)) : 0;
+    const list2 = store.get("eventTemplates", []).filter((t) => t.name !== name.trim());
+    list2.push({ name: name.trim(), title: v.title, allDay: v.allDay, startTime: v.startTime, endTime: v.endTime, days,
+      location: v.location, memo: v.memo, cal: v.cal, cat: v.cat || "", alarms: alarmMinutes() });
+    store.set("eventTemplates", list2); renderTplPop();
+    toast(`'${name.trim()}' 템플릿을 저장했어요`);
+  };
+  tplPop.append(save);
+}
+function applyTemplate(t) {
+  if (t.title) f.title.value = t.title;
+  f.allDay.checked = !!t.allDay;
+  if (!t.allDay) { tfStart.set(t.startTime); tfEnd.set(t.endTime); }
+  f.endDate.value = ymd(addDays(parseYmd(f.date.value), t.days || 0));
+  rememberTimes();
+  f.location.value = t.location || ""; f.memo.value = t.memo || "";
+  if (t.cal && [...f.cal.options].some((o) => o.value === t.cal && !o.disabled)) f.cal.value = t.cal;
+  fillCategoryChips(t.cat || "");
+  setAlarmRows(t.alarms || []);
+  syncFormKind();
+  toast(`'${t.name}' 템플릿을 적용했어요 · 날짜는 그대로예요`);
+}
+$("#tpl-btn").onclick = (e) => { e.stopPropagation(); if (tplPop.hidden) { renderTplPop(); tplPop.hidden = false; } else tplPop.hidden = true; };
+$("#dlg").addEventListener("click", (e) => { if (!tplPop.hidden && !e.composedPath().includes(tplPop) && e.target !== $("#tpl-btn")) tplPop.hidden = true; });
+$("#dlg").addEventListener("close", () => { tplPop.hidden = true; });
+
 async function openEdit(ev) {
+  if (ev.source === "kanban") { KB.openCardIn(ev.kanban.board, ev.kanban.id); return; }   // 할 일 카드 → 그 카드
   editing = ev;
   f.reset();
   let series = null;
@@ -1148,11 +1291,12 @@ async function openEdit(ev) {
     note.textContent = "구글 메모를 고치면 굵은 글씨 같은 서식은 사라지고 글자만 저장됩니다";
   } else note.hidden = true;
   const origin = $("#open-origin");
-  origin.hidden = !ev.link; if (ev.link) origin.href = ev.link;
+  origin.hidden = !safeUrl(ev.link); if (safeUrl(ev.link)) origin.href = safeUrl(ev.link);
   setFormEnabled(ev.canEdit);
   syncFormKind(); renderAttachments();
   original = formValues();
   $("#form-err").textContent = "";
+  $("#dup-btn").hidden = false; $("#tpl-btn").hidden = true;
   $("#dlg").showModal();
 }
 
@@ -1187,7 +1331,7 @@ closableDialog($("#dlg"), isDirty);
 closableDialog($("#search-dlg"));
 $("#cancel").onclick = () => requestClose($("#dlg"), isDirty());
 $("#save-top").onclick = () => f.requestSubmit();
-$("#toast-x").onclick = () => { $("#toast").hidden = true; clearTimeout(toast._t); };
+$("#toast-x").onclick = () => { toastShow($("#toast"), false); clearTimeout(toast._t); };
 $("#cancel-x").onclick = () => requestClose($("#dlg"), isDirty());
 // 삭제: 확인 창(반복 일정이면 '이 날짜만' / '반복 전체'), 지우기 전 백업 → 되돌리기
 function askDelete(ev) {
@@ -1261,10 +1405,26 @@ $("#memo-big").addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.
 
 $("#attach-open").onclick = () => window.open("https://calendar.naver.com/", "_blank", "noopener");
 // 제목이나 메모에서 Ctrl+Enter 로 저장
-f.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); f.requestSubmit(); } });
+// 저장 단축키: 지금 쓰던 칸(시간 · 날짜 등)을 먼저 확정한 뒤 저장한다 (칸을 나갈 때 확정되는 시간 칸 때문에)
+function saveForm() {
+  const a = document.activeElement;
+  if (a && f.contains(a) && a.matches("input, select, textarea")) a.blur();
+  f.requestSubmit();
+}
+f.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); if (!e.repeat) saveForm(); } });
+// 일정 등록·수정 창 어디서든 Ctrl+S 로 저장 (한글 입력 중에도: 글쇠 위치 KeyS 로 본다)
+$("#dlg").addEventListener("keydown", (e) => {
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && (e.code === "KeyS" || e.key.toLowerCase() === "s")) {
+    e.preventDefault(); e.stopPropagation();
+    if (!$("#dlg").open || e.repeat) return;   // 누르고 있을 때 반복은 무시 (두 번 들어와도 저장은 한 번: saving)
+    saveForm();
+  }
+});
 
+let saving = false;   // 저장 중이면 또 저장하지 않는다 (Ctrl+S 를 두 번 받아도 일정이 하나만 생기게)
 f.onsubmit = async (e) => {
   e.preventDefault();
+  if (saving) return;
   const v = formValues();
   if (!v.allDay && (v.endDate || v.date) === v.date && tfStart.toMin(v.endTime) <= tfStart.toMin(v.startTime)) {
     $("#form-err").textContent = "종료 시간이 시작 시간보다 늦어야 합니다";
@@ -1277,6 +1437,7 @@ f.onsubmit = async (e) => {
   const [source, calendarId] = f.cal.value.split("\u0000");
   const cat = v.cat ? { color: v.cat } : null;   // 범주 ID 는 서버가 그 캘린더에서 찾아 넣는다
   $("#save").disabled = true;
+  saving = true;
   try {
     if (!editing) {
       await api("/api/events", { method: "POST", body: JSON.stringify({
@@ -1325,7 +1486,7 @@ f.onsubmit = async (e) => {
     await loadEvents();
     if (cat && !categories.some((c) => c.color === cat.color)) loadCalendars();
   } catch (err) { $("#form-err").textContent = err.message; }
-  finally { $("#save").disabled = false; }
+  finally { $("#save").disabled = false; saving = false; }
 };
 
 // ---------- 행사 개요로 일정 추가 (제미나이) ----------
@@ -1429,6 +1590,8 @@ function fireAlarm(a) {
   queue.push(a);
   store.set("alarmQueue", queue);
   const w = 400, h = Math.min(520, 180 + queue.length * 96);
+  // 프로그램 창(캘린더.exe)에서는: 화면 오른쪽 아래 '항상 위' 알림 창 (트레이에 있어도 뜬다)
+  if (window.pywebview?.api?.open_alarm) { window.pywebview.api.open_alarm(w, h); return; }
   const win = window.open("/static/alarm.html", "calendar-alarm",
     `popup=yes,width=${w},height=${h},left=${screen.availWidth - w - 24},top=${screen.availHeight - h - 48}`);
   if (win) { win.focus?.(); return; }
@@ -1469,7 +1632,26 @@ function snoozeAlarm(key, min) {
 }
 addEventListener("storage", (e) => { if (e.key === "alarmQueue") renderAlarmCards(); });
 
+// 프로그램 창이 트레이에 숨으면 화면은 '보이는 중'으로 남아 있어서, 프로그램이 따로 알려 준다
+window.__trayHidden = false;
+const pageHidden = () => document.hidden || window.__trayHidden;
+window.setTrayHidden = (h) => {
+  const was = window.__trayHidden;
+  window.__trayHidden = !!h;
+  if (was && !h) { refreshStatus(); loadEvents({ fresh: false }); }   // 다시 보이면 바로 새로
+};
+// 알림에 쓸 앞으로 열흘 일정: 5분마다(또는 달력을 새로 받을 때) 받아 두고, 30초마다는 시각만 비교한다
+const alarmList = { at: 0, list: [] };
+async function upcoming() {
+  const now = Date.now();
+  if (now - alarmList.at < 5 * 60 * 1000) return alarmList.list;
+  const d = new Date();
+  try { alarmList.list = (await api(`/api/events?start=${ymd(addDays(d, -1))}&end=${ymd(addDays(d, 9))}`)).events; alarmList.at = now; }
+  catch { /* 받지 못하면 받아 둔 것으로 */ }
+  return alarmList.list;
+}
 async function checkNotify() {
+  if (window.__appAlarms) return;   // 프로그램(캘린더.exe)이 알림을 맡는다 (트레이에 숨어 있어도)
   const want = { naver: $("#notify-naver").checked, google: $("#notify-google").checked };
   const now = new Date();
   // 다시 알림
@@ -1481,7 +1663,7 @@ async function checkNotify() {
   }
   if (!want.naver && !want.google) return;
   let list;
-  try { list = (await api(`/api/events?start=${ymd(addDays(now, -1))}&end=${ymd(addDays(now, 9))}`)).events; } catch { return; }
+  list = await upcoming();
   for (const ev of list) {
     if (!want[ev.source] || ev.done || isHidden(ev) || !ev.alarms?.length) continue;
     const start = ev.allDay ? parseYmd(ev.start) : new Date(ev.start);
@@ -1502,7 +1684,7 @@ async function checkNotify() {
 }
 function notifyToggle(input, key) {
   store.set(key, input.checked);
-  if (input.checked) {
+  if (input.checked && !window.pywebview) {
     // 팝업 허용을 미리 확인: 사용자가 누른 순간에는 팝업이 열린다
     const test = window.open("", "calendar-alarm", "popup=yes,width=10,height=10");
     if (test) test.close(); else toast("알림 팝업이 막혀 있어요. 주소창 오른쪽의 팝업 차단 표시를 눌러 이 사이트를 허용해 주세요", { ms: 10000 });
@@ -1596,14 +1778,18 @@ applyTheme();
 saveSettingsSoon();   // 이 PC 의 현재 설정을 서버에도 한 번 남긴다
 (async () => {
   render();
-  await refreshStatus();
-  await loadCalendars();
-  await loadEvents();
-  setInterval(refreshStatus, 3000);
-  setInterval(loadEvents, 2 * 60 * 1000);   // 구글은 저장소 없이 바로 가져오므로 2분마다 새로
+  // 캘린더 목록 · 상태 · 일정을 한꺼번에 받는다 (차례로 기다리지 않게). 하나가 실패해도 아래 주기 작업은 꼭 등록한다
+  const calsP = loadCalendars(), statusP = refreshStatus();
+  try { await loadEvents(); await calsP; await statusP; } catch (e) { console.warn(e); }
+  render();
+  // 트레이에 숨었거나 다른 창에 가려 안 보일 때는 쉰다 (다시 보이면 바로 새로)
+  setInterval(() => { if (!pageHidden()) refreshStatus(); }, 3000);
+  setInterval(() => { if (!pageHidden()) { alarmList.at = 0; loadEvents(); } }, 2 * 60 * 1000);   // 구글은 2분마다 새로
   // 서버에 '보고 있음' 알리기: 탭을 닫으면 서버가 스스로 꺼진다 ('캘린더 켜기.pyw' 로 켰을 때)
   const beat = () => fetch("/api/heartbeat", { method: "POST" }).catch(() => {});
-  beat(); setInterval(beat, 20 * 1000);
+  // 브라우저로 켰을 때만: 탭을 닫으면 서버가 스스로 꺼지도록 (프로그램 창에서는 필요 없음)
+  const beatIfBrowser = () => { if (!window.pywebview) beat(); };
+  beatIfBrowser(); setInterval(beatIfBrowser, 20 * 1000);
   addEventListener("pagehide", () => navigator.sendBeacon("/api/bye"));
   setInterval(checkNotify, 30 * 1000);
   checkNotify();

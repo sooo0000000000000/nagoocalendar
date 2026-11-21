@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>일정 알림</title>
+<link rel="icon" href="/static/icon.svg?v=19" type="image/svg+xml">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.min.css">
 <script>
   try {
@@ -17,12 +18,10 @@
 </script>
 <link rel="stylesheet" href="/static/style.css">
 <style>
-  body { padding: 16px; display: flex; flex-direction: column; gap: 12px; height: auto; min-height: 100%; }
-  h1 { margin: 0; font-size: 13px; font-weight: 400; color: var(--muted); }
-  .card {
-    background: var(--card); border-radius: 12px; padding: 14px 16px; box-shadow: inset 0 0 0 1px var(--line);
-    border-left: 3px solid var(--c); display: flex; flex-direction: column; gap: 4px;
-  }
+  body { padding: 4px 20px 16px; display: flex; flex-direction: column; height: auto; min-height: 100%; }
+  /* 알림 하나: 상자 없이 글만. 여러 개면 가는 줄로 나눈다 */
+  .card { display: flex; flex-direction: column; gap: 4px; padding: 14px 0; }
+  .card + .card { border-top: 1px solid var(--line); }
   .title { font-size: 16px; line-height: 22px; font-weight: 500; color: var(--c); word-break: keep-all; overflow-wrap: anywhere; }
   .meta { font-size: 13px; color: var(--text-2); }
   .when { font-size: 12px; color: var(--muted); }
@@ -32,17 +31,34 @@
 </style>
 </head>
 <body>
-<h1>일정 알림</h1>
 <div id="list"></div>
 <script>
   // 대시보드가 localStorage 'alarmQueue' 에 넣은 알림을 보여 준다. '10분 뒤 다시 알림'은 'snoozes' 에 넣는다.
   const get = (k, d) => { try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch { return d; } };
   const set = (k, v) => localStorage.setItem(k, JSON.stringify(v));
-  function render() {
-    const list = document.getElementById("list"); list.innerHTML = "";
-    const q = get("alarmQueue", []);
+  // 프로그램 창(?app=1)에서는 window.close() 가 안 되므로 프로그램에 닫아 달라고 한다
+  const inApp = new URLSearchParams(location.search).has("app");
+  function closeMe() {
+    if (!inApp) { window.close(); return; }
+    if (window.pywebview?.api?.close) window.pywebview.api.close();
+    else addEventListener("pywebviewready", () => window.pywebview.api.close(), { once: true });
+  }
+  // 프로그램 창: 서버가 알림을 맡는다 (화면이 트레이에 숨어 있어도). 브라우저: 대시보드가 localStorage 로 넘겨준다
+  async function loadQueue() {
+    if (!inApp) return get("alarmQueue", []);
+    try { return (await (await fetch("/api/alarms")).json()).queue || []; } catch { return []; }
+  }
+  const post = (path, body) => fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
+  let busy = false;
+  async function render() {
+    if (busy) return;
+    busy = true;
+    const list = document.getElementById("list");
+    const q = await loadQueue();
+    busy = false;
+    list.innerHTML = "";
     document.title = q.length ? `알림 ${q.length}개 · ${q[q.length - 1].title}` : "일정 알림";
-    if (!q.length) { window.close(); list.innerHTML = '<p class="empty">새 알림이 없습니다</p>'; return; }
+    if (!q.length) { closeMe(); list.innerHTML = '<p class="empty">새 알림이 없습니다</p>'; return; }
     for (const a of [...q].reverse()) {
       const card = document.createElement("div"); card.className = "card";
       card.style.setProperty("--c", a.color || "var(--accent)");
@@ -53,7 +69,8 @@
       const row = document.createElement("div"); row.className = "row";
       const snooze = document.createElement("button"); snooze.className = "btn ghost small"; snooze.textContent = "10분 뒤 다시 알림";
       const ok = document.createElement("button"); ok.className = "btn primary small"; ok.textContent = "확인";
-      snooze.onclick = () => {
+      snooze.onclick = async () => {
+        if (inApp) { await post("/api/alarms/snooze", { key: a.key, minutes: 10 }); render(); return; }
         set("snoozes", [...get("snoozes", []), { ...a, key: `${a.key}|z${Date.now()}`, at: Date.now() + 10 * 60000, when: "" }]);
         remove(a.key);
       };
@@ -63,10 +80,30 @@
       list.append(card);
     }
     list.querySelector(".btn.primary")?.focus();
+    fit();
   }
-  function remove(key) { set("alarmQueue", get("alarmQueue", []).filter((x) => x.key !== key)); render(); }
-  addEventListener("storage", (e) => { if (e.key === "alarmQueue") render(); });
-  addEventListener("keydown", (e) => { if (e.key === "Escape") { set("alarmQueue", []); window.close(); } });
+  // 프로그램 창: 알림 내용에 딱 맞는 높이로 (아래쪽 끝은 그대로 두고 위로 줄이거나 늘린다)
+  function fit() {
+    if (!inApp) return;
+    const go = () => {
+      const body = parseFloat(getComputedStyle(document.body).paddingBottom) || 0;
+      const want = Math.ceil(document.getElementById("list").getBoundingClientRect().bottom + body);
+      if (Math.abs(want - innerHeight) > 2) window.pywebview.api.fit(want - innerHeight);
+    };
+    if (window.pywebview?.api?.fit) requestAnimationFrame(go);
+    else addEventListener("pywebviewready", () => requestAnimationFrame(go), { once: true });
+  }
+  async function remove(key) {
+    if (inApp) await post("/api/alarms/dismiss", { key });
+    else set("alarmQueue", get("alarmQueue", []).filter((x) => x.key !== key));
+    render();
+  }
+  addEventListener("storage", (e) => { if (!inApp && e.key === "alarmQueue") render(); });
+  addEventListener("keydown", async (e) => {
+    if (e.key !== "Escape") return;
+    if (inApp) await post("/api/alarms/dismiss", { all: true }); else set("alarmQueue", []);
+    closeMe();
+  });
   render();
   // 짧은 알림음 (브라우저가 막으면 조용히 넘어간다)
   try {

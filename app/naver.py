@@ -323,7 +323,8 @@ class Naver:
             "start": s.isoformat() if allday else to_dt(s).isoformat(),
             "end": e.isoformat() if allday else to_dt(e).isoformat(),
             "allDay": allday,
-            "done": str(comp.get("X-NAVER-COMPLETED", "")).upper() == "TRUE",
+            "done": str(comp.get("X-NAVER-COMPLETED", "")).upper() == "TRUE" or r["href"] in getattr(self, "_local_done", ()),
+            "doneLocal": r["href"] in getattr(self, "_local_done", ()),   # 대시보드에서만 완료 (네이버가 막는 일정)
             "canToggle": not recurring,
             "canEdit": True,              # 반복 일정은 '반복 전체'를 고친다
             "canDelete": True,            # 반복 일정은 '이 날짜만' / '반복 전체' 를 골라 지운다
@@ -335,6 +336,7 @@ class Naver:
 
     def events(self, start: datetime, end: datetime):
         cals = {c["url"]: c for c in self.calendars()}
+        self._local_done = {r["href"] for r in self.store.q("SELECT href FROM naver_done")}
         s_iso, e_iso = iso_utc(start), iso_utc(end)
         rows = self.store.q("SELECT href, cal_url, etag, raw, recurring FROM naver_event "
                             "WHERE recurring=1 OR (start < ? AND end > ?)", (e_iso, s_iso))
@@ -493,6 +495,24 @@ class Naver:
         return res
 
     def set_done(self, href: str, done: bool):
+        """네이버에 완료 표시를 쓴다. 네이버가 막는 일정(예: 네이버 예약이 넣은 일정 · 403)은
+        이 대시보드에만 완료로 기록한다 (구글 일정처럼)."""
+        try:
+            ok = self._set_done_remote(href, done)
+        except niquests.exceptions.HTTPError as e:
+            code = getattr(e.response, "status_code", None)
+            if code not in (401, 403, 405):
+                raise
+            ok = None
+        if ok is None or self.store.q("SELECT 1 FROM naver_done WHERE href=?", (href,)):
+            if done and ok is None:
+                self.store.x("INSERT OR IGNORE INTO naver_done(href) VALUES(?)", (href,))
+            else:
+                self.store.x("DELETE FROM naver_done WHERE href=?", (href,))
+            return "local" if ok is None else True
+        return ok
+
+    def _set_done_remote(self, href: str, done: bool):
         raw, cal_url = self._fresh_single(href)
         nl = "\r\n" if "\r\n" in raw else "\n"
         lines = [ln for ln in raw.split(nl) if not ln.upper().startswith("X-NAVER-COMPLETED")]

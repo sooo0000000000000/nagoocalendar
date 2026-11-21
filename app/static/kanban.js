@@ -3,20 +3,35 @@ const KB = {};
 (() => {
   const KB_DEFAULTS = {
     groupBy: "folder", sorts: [],
-    filter: { q: "", props: {}, tags: [], date: "any", hideEmpty: false },
+    filter: { q: "", props: {}, tags: [], date: "any", hideEmpty: false, folder: "" },
     size: "m", previewLines: 3, colWidth: 280, showProps: null, showTags: true, showTasks: true, showDate: "mtime",
     stripPrefix: true, dimDone: true, doneCol: null, hiddenCols: [], collapsed: [], colColors: {}, wip: {}, colOrder: [],
-    views: [], activeView: null,
+    views: [], activeView: null, colWidths: {},
   };
-  let opts = { ...KB_DEFAULTS, ...store.get("kanban", {}) };
-  opts.filter = { ...KB_DEFAULTS.filter, ...(opts.filter || {}) };
   // 정렬은 여러 단계 (위에 있을수록 먼저). 옛 설정 { key, dir } 는 한 단계로 옮긴다
   const sortsFrom = (o) => (Array.isArray(o.sorts) ? o.sorts.map((x) => ({ ...x }))
     : o.sort?.key && o.sort.key !== "manual" ? [{ key: o.sort.key, dir: o.sort.dir || "asc" }] : []);
-  opts.sorts = sortsFrom(opts); delete opts.sort;
+  // 연결한 폴더(보드)마다 보기 설정을 따로 둔다. 첫 보드(main)는 예전처럼 'kanban' 키
+  let boards = [], boardId = store.get("kanbanBoard", null);
+  function readOpts(id, view) {
+    const raw = id === "main" || !id ? store.get("kanban", {}) : (store.get("kanbanBoards", {})[id] || { groupBy: view && view !== "kanban" ? "none" : "folder" });
+    const o = { ...KB_DEFAULTS, ...raw };
+    o.filter = { ...KB_DEFAULTS.filter, ...(o.filter || {}) };
+    o.colWidths = { ...(o.colWidths || {}) };
+    o.sorts = sortsFrom(o); delete o.sort;
+    return o;
+  }
+  let opts = readOpts(boardId, null);
   const isManual = () => !opts.sorts.length;
   let board = null, drag = null, colDrag = null, loading = false;
-  const save = () => store.set("kanban", opts);
+  const save = () => {
+    if (!boardId || boardId === "main") store.set("kanban", opts);
+    else store.set("kanbanBoards", { ...store.get("kanbanBoards", {}), [boardId]: opts });
+  };
+  const isTable = () => board?.view === "table";
+  const isMemo = () => board?.view === "memo";
+  // 보드별 API: 주소 뒤에 ?board=<id>
+  const kapi = (url, o) => api(url + (boardId ? (url.includes("?") ? "&" : "?") + "board=" + encodeURIComponent(boardId) : ""), o);
 
   // ---------- 보기 전환 (캘린더 / 할 일) ----------
   function setView(v) {
@@ -25,27 +40,63 @@ const KB = {};
     for (const b of document.querySelectorAll("#view-switch button")) b.setAttribute("aria-selected", String(b.dataset.view === v));
     $("#kanban").hidden = v !== "kanban";
     if (v === "kanban") load();
+    else if (typeof loadEvents === "function" && typeof monthCache !== "undefined") { for (const c of monthCache.values()) delete c.kanban; loadEvents({ fresh: false }); }
   }
   for (const b of document.querySelectorAll("#view-switch button")) b.onclick = () => setView(b.dataset.view);
 
   // ---------- 데이터 ----------
-  async function load({ quiet = false } = {}) {
-    if (loading) return;
+  async function loadBoards() {
+    boards = (await api("/api/kanban/boards")).boards;
+    if (!boards.some((b) => b.id === boardId)) boardId = boards[0]?.id ?? null;
+    // 보기 형식을 알고 나서 다시 읽는다 (저장한 설정이 없는 표 보드는 '묶지 않음'으로 시작)
+    opts = readOpts(boardId, boards.find((b) => b.id === boardId)?.view);
+  }
+  let loadP = null;   // 지금 받고 있는 것 (겹쳐 부르면 그것을 기다린다)
+  async function load({ quiet = false, retry = true } = {}) {
+    if (loadP) {   // 받는 중이면 끝나길 기다린다. 그 사이 다른 폴더로 바뀌었으면 아래에서 다시 받는다
+      await loadP;
+      if (board && board.id === boardId) return;
+    }
     loading = true;
+    loadP = loadOnce(quiet);
+    try { await loadP; } finally { loadP = null; loading = false; }
+    if (retry && board && boardId && board.id && board.id !== boardId) await load({ quiet, retry: false });
+  }
+  async function loadOnce(quiet) {
     try {
-      const b = await api("/api/kanban");
+      if (!boards.length) await loadBoards();
+      loadTree();
+      const want = boardId;
+      const b = await kapi("/api/kanban");
+      if (want !== boardId) return;   // 받는 사이 다른 폴더로 바꿨다 → 예전 폴더 것은 버린다
       const changed = !board || JSON.stringify(b) !== JSON.stringify(board);
       board = b;
+      // 칸반에는 '묶지 않음'이 없다 (표 → 칸반으로 바꾼 보드)
+      if (!isTable() && opts.groupBy === "none") opts.groupBy = "folder";
       if (changed) { colorCache.clear(); render(); }
-    } catch (e) { if (!quiet) toast("할 일 보드를 읽지 못했습니다: " + e.message); }
+    } catch (e) {
+      if (!quiet) toast("할 일 보드를 읽지 못했습니다: " + e.message);
+      if (/찾을 수 없습니다/.test(e.message)) { boards = []; board = null; }
+    }
     finally { loading = false; }
   }
+  // 다른 연결 폴더로 바꾸기
+  async function switchBoard(id) {
+    if (id === boardId && board) return;
+    await closeCard();
+    boardId = id; store.set("kanbanBoard", id);
+    opts = readOpts(id, boards.find((b) => b.id === id)?.view);
+    board = null; vault = { vault: "", pages: [] };
+    for (const p of document.querySelectorAll(".kb-pop")) p.hidden = true;
+    renderBoards();
+    await load();
+  }
   setInterval(() => {
-    if (document.body.dataset.view === "kanban" && !document.hidden && !drag && !document.querySelector("dialog[open]")) load({ quiet: true });
+    if (document.body.dataset.view === "kanban" && !document.hidden && !window.__trayHidden && !drag && !document.querySelector("dialog[open]")) load({ quiet: true });
   }, 15000);
 
   const colLabel = (key) => {
-    if (!key) return "(분류 없음)";
+    if (!key) return isTable() ? `${board?.name || "맨 위"} (바로 아래)` : "(분류 없음)";
     if (opts.groupBy !== "folder") return key === "\u0000" ? "(비어 있음)" : valLabel(opts.groupBy.slice(5), key);
     return opts.stripPrefix ? key.replace(/^[^\p{L}\p{N}]*\s*\d+\s*[.)]\s*/u, "") || key : key;
   };
@@ -81,7 +132,7 @@ const KB = {};
     return out;
   }
   async function setType(k, type, options, colors) {
-    const r = await api("/api/kanban/schema", { method: "PUT", body: JSON.stringify({ key: k, type, options, colors }) });
+    const r = await kapi("/api/kanban/schema", { method: "PUT", body: JSON.stringify({ key: k, type, options, colors }) });
     board.schema = r.schema; colorCache.clear();
   }
   // 선택지 색 (노션 팔레트처럼). [이름, 색상각, 채도 배율]
@@ -134,6 +185,7 @@ const KB = {};
 
   // 열 목록 (그룹 기준에 따라)
   function columns() {
+    if (opts.groupBy === "none") return ["\u0001"];
     if (opts.groupBy === "folder") {
       const keys = board.columns.map((c) => c.key);
       const order = opts.colOrder.filter((k) => keys.includes(k));
@@ -148,6 +200,7 @@ const KB = {};
     return [...order, ...keys.filter((k) => !order.includes(k))];
   }
   const groupOf = (c) => {
+    if (opts.groupBy === "none") return "\u0001";
     if (opts.groupBy === "folder") return c.folder;
     const k = opts.groupBy.slice(5);
     return typeOf(k) === "checkbox" ? valsOf(c, k)[0] : propStr(c.props[k]) || "\u0000";
@@ -156,6 +209,7 @@ const KB = {};
   // 필터
   function passes(c) {
     const f = opts.filter;
+    if (f.folder && c.folder !== f.folder && !String(c.folder ?? "").startsWith(f.folder + "/")) return false;
     if (f.q) {
       const hay = [c.title, c.preview, ...Object.values(c.props).map(propStr), ...c.tags].join("\n").toLowerCase();
       if (!f.q.toLowerCase().split(/\s+/).filter(Boolean).every((w) => hay.includes(w))) return false;
@@ -176,7 +230,7 @@ const KB = {};
   }
   const activeFilterCount = () => {
     const f = opts.filter;
-    return Object.values(f.props || {}).filter((v) => v?.length).length + (f.tags?.length ? 1 : 0) + (f.date !== "any" ? 1 : 0) + (f.hideEmpty ? 1 : 0);
+    return Object.values(f.props || {}).filter((v) => v?.length).length + (f.tags?.length ? 1 : 0) + (f.folder ? 1 : 0) + (f.date !== "any" ? 1 : 0) + (f.hideEmpty ? 1 : 0);
   };
 
   // 정렬
@@ -248,18 +302,27 @@ const KB = {};
   function render() {
     if (!board) return;
     const host = $("#kb-board");
-    const scroll = [host.scrollLeft, ...[...host.querySelectorAll(".kb-col-body")].map((x) => x.scrollTop)];
+    const scroll = [host.scrollLeft, host.scrollTop, ...[...host.querySelectorAll(".kb-col-body")].map((x) => x.scrollTop)];
     host.innerHTML = "";
     host.style.setProperty("--kb-col-w", `${opts.colWidth}px`);
     host.dataset.size = opts.size;
+    host.classList.toggle("table-mode", isTable());
+    host.classList.toggle("memo-mode", isMemo());
+    $("#kanban").classList.toggle("memo-board", isMemo());
+    renderBoards();
     renderToolbar();
     renderViews();
     if (!board.exists) {
-      host.append(el("div", "kb-empty", `보드 폴더를 찾을 수 없어요: ${board.root}. 보기 옵션에서 폴더 경로를 정해 주세요`));
+      host.append(el("div", "kb-empty", `폴더를 찾을 수 없어요: ${board.root}. 위 폴더 탭의 ⋯ 에서 경로를 다시 정해 주세요`));
       return;
     }
     const visible = board.cards.filter(passes);
-    $("#kb-count").textContent = `${visible.length}개` + (visible.length !== board.cards.length ? ` / 전체 ${board.cards.length}개` : "");
+    if (isMemo()) { renderMemo(host); return; }
+    if (isTable()) {
+      renderTable(host, visible);
+      requestAnimationFrame(() => { host.scrollLeft = scroll[0]; host.scrollTop = scroll[1]; });
+      return;
+    }
     const done = doneKey();
     for (const key of columns()) {
       if (opts.hiddenCols.includes(key)) continue;
@@ -275,8 +338,384 @@ const KB = {};
     }
     requestAnimationFrame(() => {
       host.scrollLeft = scroll[0];
-      [...host.querySelectorAll(".kb-col-body")].forEach((x, i) => { if (scroll[i + 1]) x.scrollTop = scroll[i + 1]; });
+      [...host.querySelectorAll(".kb-col-body")].forEach((x, i) => { if (scroll[i + 2]) x.scrollTop = scroll[i + 2]; });
     });
+  }
+
+  // ---------- 표 보기 (노션 DB 처럼) ----------
+  // 열: 제목 · 폴더 · 속성들 · 태그 · 체크리스트 · 날짜. 머리를 누르면 정렬, 가장자리를 끌면 너비
+  // 표에 쓸 수 있는 열 전체. 순서는 사용자가 끌어 정한 순서(tableOrder), 새로 생긴 열은 기본 자리에 끼운다
+  function allTableFields() {
+    const base = [{ key: "title", label: "제목", glyph: "Aa", w: 280, fixed: true }];
+    if (board.columns.length > 1 && opts.groupBy !== "folder") base.push({ key: "folder", label: "폴더", glyph: "▤", w: 160 });
+    for (const k of board.propKeys) {
+      const t = typeOf(k);
+      base.push({ key: `prop:${k}`, prop: k, label: k, glyph: typeInfo(t)[2], w: t === "checkbox" ? 90 : t === "number" ? 110 : 180 });
+    }
+    base.push({ key: "tags", label: "태그", glyph: "#", w: 160, noSort: true }, { key: "tasks", label: "체크리스트", glyph: "☑", w: 130 },
+      { key: "mtime", label: "수정일", glyph: "▦", w: 150 }, { key: "ctime", label: "생성일", glyph: "▦", w: 150 });
+    const byKey = new Map(base.map((f) => [f.key, f]));
+    const out = (opts.tableOrder || []).filter((k) => byKey.has(k));
+    base.forEach((f, i) => {
+      if (out.includes(f.key)) return;
+      let j = -1;   // 기본 순서에서 바로 앞 열 뒤에
+      for (let b = i - 1; b >= 0 && j < 0; b--) j = out.indexOf(base[b].key);
+      out.splice(j + 1, 0, f.key);
+    });
+    return out.map((k) => byKey.get(k));
+  }
+  function tableShown(key) {
+    if (key === "title") return true;
+    if (opts.tableHidden) return !opts.tableHidden.includes(key);
+    // 아직 표 열을 고른 적이 없으면: 예전 보기 옵션(카드에 보일 속성·태그·날짜)을 따른다
+    if (key.startsWith("prop:")) return (opts.showProps ?? board.propKeys).includes(key.slice(5));
+    if (key === "tags") return !!opts.showTags;
+    if (key === "tasks") return !!opts.showTasks;
+    if (key === "mtime" || key === "ctime") return opts.showDate === key;
+    return true;
+  }
+  function tableFields() {
+    return allTableFields().filter((f) => tableShown(f.key)).map((x) => ({ ...x, w: opts.colWidths[x.key] || x.w }));
+  }
+  function setTableShown(key, on) {
+    if (!opts.tableHidden) opts.tableHidden = allTableFields().filter((f) => !tableShown(f.key)).map((f) => f.key);
+    opts.tableHidden = on ? opts.tableHidden.filter((k) => k !== key) : [...new Set([...opts.tableHidden, key])];
+    save(); render();
+  }
+  // 열 옮기기: key 를 target 앞(또는 뒤)으로
+  function moveTableCol(key, target, after) {
+    const keys = allTableFields().map((f) => f.key).filter((k) => k !== key);
+    const i = keys.indexOf(target);
+    if (i < 0) return;
+    keys.splice(i + (after ? 1 : 0), 0, key);
+    opts.tableOrder = keys; save(); render();
+  }
+  let tColDrag = null;
+  function renderTable(host, visible) {
+    const fields = tableFields();
+    const groups = opts.groupBy === "none" ? ["\u0001"] : columns().filter((k) => !opts.hiddenCols.includes(k));
+    let any = false;
+    for (const key of groups) {
+      const rows = sorted(visible.filter((c) => groupOf(c) === key), key);
+      if (opts.groupBy !== "none" && opts.filter.hideEmpty && !rows.length) continue;
+      any = true;
+      const sec = el("section", "kb-tgroup" + (opts.collapsed.includes(key) ? " collapsed" : ""));
+      if (opts.groupBy !== "none") {
+        const head = el("button", "kb-tgroup-head"); head.type = "button";
+        const color = opts.colColors[key];
+        const dot = el("span", "kb-dot" + (color ? "" : " none")); if (color) sec.style.setProperty("--col", color);
+        head.append(el("span", "chev", opts.collapsed.includes(key) ? "▸" : "▾"), dot, el("span", "kb-col-name", colLabel(key)), el("span", "kb-col-count", String(rows.length)));
+        head.title = key || "(분류 없음)";
+        head.onclick = () => toggleCollapse(key);
+        sec.append(head);
+        if (opts.collapsed.includes(key)) { host.append(sec); continue; }
+      }
+      sec.append(renderTableGrid(fields, rows, key));
+      host.append(sec);
+    }
+    if (!any) host.append(el("div", "kb-empty", "조건에 맞는 메모가 없어요"));
+  }
+  function renderTableGrid(fields, rows, groupKey) {
+    const wrap = el("div", "kb-table-wrap");
+    const tbl = el("table", "kb-table");
+    const cg = document.createElement("colgroup");
+    for (const f of fields) { const c = document.createElement("col"); c.style.width = `${f.w}px`; cg.append(c); }
+    tbl.style.width = `${fields.reduce((s, f) => s + f.w, 0)}px`;
+    tbl.append(cg);
+    const thead = document.createElement("thead"), hr = document.createElement("tr");
+    fields.forEach((f, i) => {
+      const th = document.createElement("th");
+      const s = opts.sorts.length === 1 && opts.sorts[0].key === f.key ? opts.sorts[0].dir : null;
+      const b = el("button", "kb-th" + (s ? " sorted" : "")); b.type = "button";
+      b.append(el("span", "g", f.glyph), el("span", "l", f.label));
+      if (s) b.append(el("span", "dir", s === "asc" ? "↑" : "↓"));
+      if (f.noSort) b.disabled = true;
+      else {
+        b.title = "눌러서 정렬 (오름 → 내림 → 끄기)";
+        b.onclick = () => {
+          opts.sorts = s === "asc" ? [{ key: f.key, dir: "desc" }] : s === "desc" ? [] : [{ key: f.key, dir: "asc" }];
+          save(); render();
+        };
+      }
+      // 오른쪽 가장자리를 끌어 열 너비 바꾸기
+      const rz = el("span", "kb-rz"); rz.title = "끌어서 너비 바꾸기";
+      rz.onmousedown = (e) => {
+        e.preventDefault(); e.stopPropagation();
+        const x0 = e.clientX, w0 = f.w, col = cg.children[i];
+        const mv = (ev) => { f.w = Math.max(60, Math.min(800, w0 + ev.clientX - x0)); col.style.width = `${f.w}px`; tbl.style.width = `${fields.reduce((a, x) => a + x.w, 0)}px`; };
+        const up = () => { removeEventListener("mousemove", mv); removeEventListener("mouseup", up); opts.colWidths[f.key] = f.w; save(); render(); };
+        addEventListener("mousemove", mv); addEventListener("mouseup", up);
+      };
+      // 머리를 끌어 다른 열 위에 놓으면 그 자리로 옮긴다
+      th.draggable = true; th.dataset.key = f.key;
+      th.ondragstart = (e) => { tColDrag = f.key; th.classList.add("dragging"); e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", f.label); };
+      th.ondragend = () => { tColDrag = null; document.querySelectorAll(".kb-table th.dragging, .kb-table th.drop-l, .kb-table th.drop-r").forEach((x) => x.classList.remove("dragging", "drop-l", "drop-r")); };
+      th.ondragover = (e) => {
+        if (!tColDrag || tColDrag === f.key) return;
+        e.preventDefault(); e.dataTransfer.dropEffect = "move";
+        const r = th.getBoundingClientRect(), right = e.clientX > r.left + r.width / 2;
+        th.classList.toggle("drop-r", right); th.classList.toggle("drop-l", !right);
+      };
+      th.ondragleave = () => th.classList.remove("drop-l", "drop-r");
+      th.ondrop = (e) => {
+        if (!tColDrag || tColDrag === f.key) return;
+        e.preventDefault();
+        const k = tColDrag, right = th.classList.contains("drop-r"); tColDrag = null;
+        moveTableCol(k, f.key, right);
+      };
+      if (!f.noSort) b.title = "눌러서 정렬 (오름 → 내림 → 끄기) · 끌어서 열 옮기기";
+      th.append(b, rz); hr.append(th);
+    });
+    thead.append(hr); tbl.append(thead);
+    const tb = document.createElement("tbody");
+    const done = doneKey();
+    for (const c of rows) {
+      const tr = document.createElement("tr"); tr.dataset.id = c.id;
+      if (isTable() && done && c.folder === done && opts.dimDone) tr.className = "done";
+      for (const f of fields) tr.append(tableCell(c, f));
+      tb.append(tr);
+    }
+    tbl.append(tb);
+    wrap.append(tbl);
+    const add = el("button", "kb-table-add"); add.type = "button";
+    add.innerHTML = `${svg("i-plus")}<span>새로 만들기</span>`;
+    add.onclick = () => openNew(groupKey === "\u0001" ? null : groupKey);
+    wrap.append(add);
+    return wrap;
+  }
+  function tableCell(c, f) {
+    const td = document.createElement("td");
+    td.className = "kb-td kb-c-" + (f.prop ? typeOf(f.prop) : f.key);
+    if (f.key === "title") {
+      const b = el("button", "kb-td-title"); b.type = "button";
+      b.append(el("span", "doc", "▤"), el("span", "t", c.title));
+      b.onclick = () => openCard(c.id);
+      td.append(b);
+      return td;
+    }
+    if (f.key === "folder") { td.append(el("span", "kb-td-folder", c.folder ? colLabel(c.folder) : "(맨 위)")); td.title = c.folder || board.root; return td; }
+    if (f.key === "tags") { for (const t of c.tags.slice(0, 6)) td.append(el("span", "kb-tag", "#" + t)); return td; }
+    if (f.key === "tasks") {
+      if (c.tasks.total) {
+        const tk = el("span", "kb-tasks" + (c.tasks.done === c.tasks.total ? " all" : ""));
+        tk.innerHTML = `<span class="bar"><span style="width:${Math.round((c.tasks.done / c.tasks.total) * 100)}%"></span></span>`;
+        tk.append(`${c.tasks.done}/${c.tasks.total}`); td.append(tk);
+      }
+      return td;
+    }
+    if (f.key === "mtime" || f.key === "ctime") { td.append(el("span", "kb-muted", fmtDate((f.key === "mtime" ? c.modified : c.created).replace("T", " ")))); return td; }
+    const k = f.prop, t = typeOf(k), v = c.props[k];
+    if (t === "checkbox") {
+      const cb = document.createElement("input"); cb.type = "checkbox"; cb.className = "lp-check"; cb.checked = truthy(v);
+      cb.setAttribute("aria-label", `${c.title} ${k}`);
+      cb.onchange = () => toggleCheck(c, k);
+      td.append(cb); return td;
+    }
+    if (t === "select" || t === "multi") {
+      for (const x of listOf(v)) td.append(optChip(k, x));
+      td.classList.add("click"); td.title = "눌러서 고치기";
+      td.onclick = () => openCard(c.id);
+      return td;
+    }
+    if (t === "url" && safeUrl(v)) {
+      const a = el("a", "kb-td-url", String(v).replace(/^https?:\/\/(www\.)?/i, "").replace(/\/$/, ""));
+      a.href = safeUrl(v); a.target = "_blank"; a.rel = "noopener"; a.onclick = (e) => e.stopPropagation();
+      td.append(a);
+    } else td.append(el("span", "kb-td-v", t === "date" ? fmtDate(v) : propStr(v)));
+    // 텍스트·숫자·날짜·링크: 칸을 눌러 바로 고치기
+    td.classList.add("click"); td.title = "눌러서 고치기";
+    td.onclick = (e) => { if (e.target.closest("a") || td.querySelector("input")) return; editCell(td, c, k, t); };
+    return td;
+  }
+  // ---------- 날짜 입력: 숫자만 쳐도 YYYY-MM-DD 로 ----------
+  // 브라우저 날짜 칸은 연도에 6자리까지 받아서 20261101 을 치면 연도가 202611 이 된다 → 글자 칸으로 직접 맞춘다
+  function typedDate(str) {
+    const d = String(str).replace(/\D/g, "").slice(0, 8);
+    return d.slice(0, 4) + (d.length > 4 ? "-" + d.slice(4, 6) : "") + (d.length > 6 ? "-" + d.slice(6, 8) : "");
+  }
+  // 숫자를 이어서 칠 때만 자동으로 - 를 넣는다 (2026.3.5 · 11/9 처럼 직접 구분해 치면 그대로 두고, 칸을 나갈 때 정리)
+  const AUTO_DATE = /^(\d{1,8}|\d{4}-\d{1,3}|\d{4}-\d{2}-\d{1,3})$/;
+  function autoDate(input, e) {
+    if (e && e.inputType && e.inputType !== "insertText") return false;
+    if (!AUTO_DATE.test(input.value)) return false;
+    const v = typedDate(input.value);
+    if (v !== input.value) input.value = v;
+    return true;
+  }
+  function normDate(str) {   // 2026.11.1 · 2026-11-1 · 11/1(올해) → 2026-11-01. 알 수 없는 글은 그대로
+    const s0 = String(str || "").trim();
+    if (!s0) return "";
+    let m = s0.match(/^(\d{4})(\d{2})(\d{2})$/);                                   // 20261101
+    if (m) return `${m[1]}-${m[2]}-${m[3]}`;
+    m = s0.match(/^(\d{4})[.\-/ ]+(\d{1,2})[.\-/ ]+(\d{1,2})(?:[ T]+(\d{1,2}:\d{2}))?$/);   // 2026.11.1 · 2026-11-1 10:00
+    if (m) return `${m[1]}-${m[2].padStart(2, "0")}-${m[3].padStart(2, "0")}${m[4] ? " " + m[4] : ""}`;
+    m = s0.match(/^(\d{1,2})[./\-](\d{1,2})$/);                                      // 11/1 → 올해
+    if (m) return `${new Date().getFullYear()}-${m[1].padStart(2, "0")}-${m[2].padStart(2, "0")}`;
+    return s0;
+  }
+  function dateField(value, onSet) {
+    const wrap = el("span", "kb-date-field");
+    const input = document.createElement("input"); input.type = "text"; input.inputMode = "numeric";
+    input.placeholder = "YYYY-MM-DD · 숫자만 쳐도 돼요"; input.value = value || "";
+    input.addEventListener("input", (e) => { autoDate(input, e); onSet(input.value); });
+    input.addEventListener("blur", () => { const n = normDate(input.value); if (n !== input.value) { input.value = n; onSet(n); } });
+    // 달력에서 고르기 (숨은 날짜 칸의 고르기 창)
+    const pick = document.createElement("input"); pick.type = "date"; pick.className = "kb-date-pick"; pick.tabIndex = -1; pick.setAttribute("aria-hidden", "true");
+    pick.onchange = () => { if (pick.value) { input.value = pick.value; onSet(pick.value); } };
+    const cal = el("button", "icon-btn tiny kb-date-btn"); cal.type = "button"; cal.title = "달력에서 고르기"; cal.setAttribute("aria-label", "달력에서 날짜 고르기");
+    cal.innerHTML = '<svg class="ic" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></svg>';
+    cal.onclick = () => { const m = input.value.match(/^\d{4}-\d{2}-\d{2}/); pick.value = m ? m[0] : ""; try { pick.showPicker(); } catch { pick.click(); } };
+    const clr = el("button", "icon-btn tiny kb-date-btn"); clr.type = "button"; clr.title = "날짜 지우기"; clr.setAttribute("aria-label", "날짜 지우기");
+    clr.innerHTML = '<svg class="ic" viewBox="0 0 24 24"><path d="M7 21h10"/><path d="m5.5 13.5 7-7a2 2 0 0 1 2.8 0l3.2 3.2a2 2 0 0 1 0 2.8L12 19H8.5l-3-3a1.8 1.8 0 0 1 0-2.5z"/><path d="m9 10 5 5"/></svg>';   // 지우개
+    clr.onclick = () => { input.value = ""; onSet(""); input.focus(); };
+    wrap.append(input, pick, cal, clr);
+    return { wrap, input };
+  }
+
+  function editCell(td, c, k, t) {
+    const v = c.props[k], i = document.createElement("input");
+    i.className = "kb-td-input";
+    if (t === "date") {   // 숫자만 쳐도 2026-11-01 로 (지우고 Enter 면 비우기)
+      i.type = "text"; i.inputMode = "numeric"; i.placeholder = "YYYY-MM-DD"; i.value = propStr(v);
+      i.addEventListener("input", (e) => autoDate(i, e));
+      i.addEventListener("blur", () => { i.value = normDate(i.value); }, true);
+    }
+    else { i.type = "text"; i.value = propStr(v); if (t === "number") i.inputMode = "decimal"; }
+    td.innerHTML = ""; td.append(i); i.focus(); i.select?.();
+    let done = false;
+    const finish = async (ok) => {
+      if (done) return; done = true;
+      const val = coerce(t, i.value);
+      if (!ok || JSON.stringify(val) === JSON.stringify(v ?? "")) { render(); return; }
+      try {
+        await kapi(`/api/kanban/card?id=${encodeURIComponent(c.id)}`, { method: "PATCH", body: JSON.stringify({ props: { [k]: val } }) });
+        undoStack.push({ type: "props", id: c.id, props: { [k]: v ?? "" }, label: `'${c.title}' ${k}` });
+        c.props[k] = val;
+      } catch (err) { toast("저장하지 못했어요: " + err.message); }
+      load();
+    };
+    i.onkeydown = (e) => {
+      if (e.key === "Enter") { e.preventDefault(); finish(true); }
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); finish(false); }
+    };
+    i.onblur = () => finish(true);
+  }
+
+  // ---------- 연결한 폴더 탭 ----------
+  const VIEW_NAMES = { kanban: ["칸반", "▥"], table: ["표", "▤"], memo: ["메모", "▣"] };
+  function renderBoards() {
+    const box = $("#kb-boards"); if (!box) return;
+    box.innerHTML = "";
+    const show = el("button", "icon-btn tiny kb-tree-show"); show.type = "button"; show.innerHTML = svg("i-panel");
+    show.title = "사이드바 보이기 ( Ctrl+\\ )"; show.setAttribute("aria-label", "사이드바 보이기");
+    show.onclick = () => setTree(true);
+    box.append(show);
+    boards.forEach((b, i) => {
+      const on = b.id === boardId;
+      const t = el("div", "kb-btab" + (on ? " on" : "") + (b.exists ? "" : " missing"));
+      const go = el("button", "kb-btab-go"); go.type = "button"; go.title = `${b.root}\n${VIEW_NAMES[b.view]?.[0] || ""} 보기` + (i < 9 ? ` · Alt+${i + 1}` : "");
+      go.append(el("span", "g", VIEW_NAMES[b.view]?.[1] || "▥"), el("span", "n", b.name));
+      go.onclick = () => switchBoard(b.id);
+      t.append(go);
+      if (on) {
+        const m = el("button", "icon-btn tiny kb-btab-menu"); m.type = "button"; m.innerHTML = svg("i-more");
+        m.setAttribute("aria-label", `'${b.name}' 설정`); m.title = "이름 · 보기 형식 · 폴더 경로";
+        m.onclick = (e) => { e.stopPropagation(); openBoardPop(b, m); };
+        t.append(m);
+      }
+      box.append(t);
+    });
+    const add = el("button", "kb-btab add"); add.type = "button";
+    add.innerHTML = `${svg("i-plus")}<span>폴더 연결</span>`;
+    add.title = "다른 옵시디언 폴더를 연결해서 칸반이나 표로 보기";
+    add.onclick = (e) => { e.stopPropagation(); openBoardPop(null, add); };
+    box.append(add);
+  }
+  // 폴더 연결·설정 창. b 가 없으면 새로 연결
+  function openBoardPop(b, anchor) {
+    const pop = $("#kb-board-pop"); pop.innerHTML = "";
+    pop.append(el("div", "kb-pop-title", b ? "연결한 폴더 설정" : "옵시디언 폴더 연결"));
+    let view = b?.view || "table", openM = b?.open || (view === "memo" ? "page" : "popup"), openTouched = !!b;
+    pop.append(el("div", "kb-pop-sub", "보기 형식"));
+    const seg = el("div", "seg kb-seg kb-seg3");
+    const segBtns = [];
+    for (const [v, [name, g]] of Object.entries(VIEW_NAMES)) {
+      const x = el("button", null, `${g} ${name}`); x.type = "button"; x.setAttribute("aria-checked", String(view === v));
+      x.onclick = () => {
+        view = v; for (const [vv, bb] of segBtns) bb.setAttribute("aria-checked", String(vv === v)); hint.textContent = HINT[v];
+        if (!openTouched) setOpen(v === "memo" ? "page" : "popup");
+      };
+      segBtns.push([v, x]); seg.append(x);
+    }
+    pop.append(seg);
+    const HINT = { kanban: "바로 아래 폴더들이 열, 그 안의 메모가 카드가 돼요", table: "안쪽 폴더까지 모든 메모가 한 줄씩 보여요 (노션 DB 처럼)",
+      memo: "폴더가 노션 페이지처럼 보여요. 폴더와 같은 이름의 메모가 대시보드가 되고, 아래에 하위 페이지가 나와요" };
+    const hint = el("p", "hint", HINT[view]); pop.append(hint);
+    pop.append(el("div", "kb-pop-sub", "메모 여는 방식"));
+    const oseg = el("div", "seg kb-seg kb-seg2"), oBtns = [];
+    const setOpen = (v) => { openM = v; for (const [vv, bb] of oBtns) bb.setAttribute("aria-checked", String(vv === v)); };
+    for (const [v, t] of [["page", "전체 페이지"], ["popup", "팝업 창"]]) {
+      const x = el("button", null, t); x.type = "button"; x.setAttribute("aria-checked", String(openM === v));
+      x.onclick = () => { openTouched = true; setOpen(v); };
+      oBtns.push([v, x]); oseg.append(x);
+    }
+    pop.append(oseg);
+    pop.append(el("div", "kb-pop-sub", "폴더 경로"));
+    const pr = el("div", "kb-root-row");
+    const pi = document.createElement("input"); pi.value = b?.root || ""; pi.placeholder = "예: C:\\Users\\...\\옵시디언\\회의록"; pi.setAttribute("aria-label", "폴더 경로");
+    const pick = el("button", "btn ghost small", "찾아보기"); pick.type = "button";
+    pick.onclick = async () => {
+      pick.disabled = true;
+      try { const r = await api("/api/kanban/pickdir", { method: "POST", body: JSON.stringify({ start: pi.value }) }); if (r.path) { pi.value = r.path; if (!ni.value.trim()) ni.value = r.path.split(/[\\/]/).filter(Boolean).pop(); } }
+      catch (err) { toast(err.message); }
+      finally { pick.disabled = false; }
+    };
+    pr.append(pi, pick); pop.append(pr);
+    pop.append(el("div", "kb-pop-sub", "탭 이름"));
+    const ni = document.createElement("input"); ni.className = "kb-pop-input"; ni.value = b?.name || ""; ni.placeholder = "비우면 폴더 이름"; ni.setAttribute("aria-label", "탭 이름");
+    pop.append(ni);
+    const foot = el("div", "kb-sort-foot");
+    const ok = el("button", "btn primary small", b ? "저장" : "연결"); ok.type = "button";
+    ok.onclick = async () => {
+      try {
+        if (b) {
+          const r = await api(`/api/kanban/boards/${b.id}`, { method: "PATCH", body: JSON.stringify({ name: ni.value, root: pi.value, view, open: openM }) });
+          const viewChanged = view !== b.view, rootChanged = pi.value.trim() && pi.value.trim() !== b.root;
+          boards = r.boards;
+          if (viewChanged) { opts.groupBy = view === "kanban" ? "folder" : "none"; opts.colOrder = []; opts.filter.folder = ""; }
+          if (b.id === boardId) await closeCard();
+          if (rootChanged) { opts.colOrder = []; opts.hiddenCols = []; opts.collapsed = []; }
+          save(); pop.hidden = true; board = null; await load();
+        } else {
+          const r = await api("/api/kanban/boards", { method: "POST", body: JSON.stringify({ name: ni.value, root: pi.value, view, open: openM }) });
+          boards = r.boards; pop.hidden = true;
+          await switchBoard(r.id);
+          toast(`'${boards.find((x) => x.id === r.id)?.name}' 폴더를 연결했어요`);
+        }
+      } catch (err) { toast(err.message); }
+    };
+    foot.append(ok);
+    if (b) {
+      if (boards.length > 1) {
+        const del = el("button", "text-btn small-link kb-danger-link", "연결 끊기"); del.type = "button";
+        del.title = "탭만 없애요. 폴더와 메모 파일은 그대로예요";
+        del.onclick = async () => {
+          if (!confirm(`'${b.name}' 연결을 끊을까요?\n폴더와 메모 파일은 지우지 않아요`)) return;
+          try {
+            boards = (await api(`/api/kanban/boards/${b.id}`, { method: "DELETE" })).boards;
+            const all = store.get("kanbanBoards", {}); delete all[b.id]; store.set("kanbanBoards", all);
+            pop.hidden = true; await switchBoard(boards[0].id);
+          } catch (err) { toast(err.message); }
+        };
+        foot.append(del);
+      }
+    }
+    pop.append(foot);
+    pi.onkeydown = ni.onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); ok.click(); } };
+    pop.append(el("p", "hint", b ? "사이드바에서 폴더를 끌어 순서를 바꿀 수 있어요" : "연결한 순서대로 사이드바에 놓여요. 나중에 끌어서 순서를 바꿀 수 있어요"));
+    placePop(pop, anchor, true);
+    pop.style.top = ""; pop.style.left = "";   // 가운데 (CSS)
+    (b ? ni : pi).focus();
   }
 
   function renderColumn(key, cards, isDone) {
@@ -345,9 +784,9 @@ const KB = {};
     const p = el("span", "kb-prop kb-prop-" + t); p.title = `${k}: ${t === "date" ? fmtDate(v) : propStr(v)}`;
     p.append(el("span", "k", k));
     if (t === "select" || t === "multi") { p.classList.add("opts"); for (const x of listOf(v).slice(0, 4)) p.append(optChip(k, x)); return p; }
-    if (t === "url") {
+    if (t === "url" && safeUrl(v)) {
       const a = el("a", "v", String(v).replace(/^https?:\/\/(www\.)?/i, "").replace(/\/$/, ""));
-      a.href = String(v); a.target = "_blank"; a.rel = "noopener"; a.onclick = (e) => e.stopPropagation();
+      a.href = safeUrl(v); a.target = "_blank"; a.rel = "noopener"; a.onclick = (e) => e.stopPropagation();
       p.append(a); return p;
     }
     p.append(el("span", "v", t === "date" ? fmtDate(v) : propStr(v)));
@@ -356,7 +795,7 @@ const KB = {};
   async function toggleCheck(c, k) {
     const before = k in c.props ? c.props[k] : null, now = !truthy(before);
     try {
-      await api(`/api/kanban/card?id=${encodeURIComponent(c.id)}`, { method: "PATCH", body: JSON.stringify({ props: { [k]: now } }) });
+      await kapi(`/api/kanban/card?id=${encodeURIComponent(c.id)}`, { method: "PATCH", body: JSON.stringify({ props: { [k]: now } }) });
       undoStack.push({ type: "props", id: c.id, props: { [k]: before ?? "" }, label: `'${c.title}' ${k}` });
     } catch (err) { toast(err.message); }
     load();
@@ -436,23 +875,23 @@ const KB = {};
           const ids = [...body.querySelectorAll(".kb-card")].map((x) => x.dataset.id).filter((x) => x !== d.id);
           ids.splice(idx, 0, d.id);
           board.order[key] = ids; render();
-          await api("/api/kanban/order", { method: "POST", body: JSON.stringify({ folder: key, ids }) });
+          await kapi("/api/kanban/order", { method: "POST", body: JSON.stringify({ folder: key, ids }) });
         } else {
           const from = card.folder;
-          const r = await api("/api/kanban/move", { method: "POST", body: JSON.stringify({ id: d.id, folder: key, index: isManual() ? idx : null }) });
+          const r = await kapi("/api/kanban/move", { method: "POST", body: JSON.stringify({ id: d.id, folder: key, index: isManual() ? idx : null }) });
           undoStack.push({ type: "move", id: r.id, folder: from, label: `'${card.title}' 옮기기` });
           toast(`'${card.title}'을(를) ${colLabel(key)}(으)로 옮겼어요`, { action: "되돌리기", onAction: async () => {
-            await api("/api/kanban/move", { method: "POST", body: JSON.stringify({ id: r.id, folder: from }) }); load();
+            await kapi("/api/kanban/move", { method: "POST", body: JSON.stringify({ id: r.id, folder: from }) }); load();
           } });
         }
       } else {
         if (key === d.from) return;
         const prop = opts.groupBy.slice(5), before = card.props[prop] ?? null;
         const value = key === "\u0000" ? "" : coerce(typeOf(prop), key);
-        await api(`/api/kanban/card?id=${encodeURIComponent(d.id)}`, { method: "PATCH", body: JSON.stringify({ props: { [prop]: value } }) });
+        await kapi(`/api/kanban/card?id=${encodeURIComponent(d.id)}`, { method: "PATCH", body: JSON.stringify({ props: { [prop]: value } }) });
         undoStack.push({ type: "props", id: d.id, props: { [prop]: before ?? "" }, label: `'${card.title}' ${prop}` });
         toast(`${prop}: ${colLabel(key)}`, { action: "되돌리기", onAction: async () => {
-          await api(`/api/kanban/card?id=${encodeURIComponent(d.id)}`, { method: "PATCH", body: JSON.stringify({ props: { [prop]: before ?? "" } }) }); load();
+          await kapi(`/api/kanban/card?id=${encodeURIComponent(d.id)}`, { method: "PATCH", body: JSON.stringify({ props: { [prop]: before ?? "" } }) }); load();
         } });
       }
     } catch (err) { toast("옮기지 못했어요: " + err.message); }
@@ -498,16 +937,16 @@ const KB = {};
   async function addColumn() {
     const name = prompt("새 열(폴더) 이름");
     if (!name) return;
-    try { await api("/api/kanban/column", { method: "POST", body: JSON.stringify({ name }) }); await load(); }
+    try { await kapi("/api/kanban/column", { method: "POST", body: JSON.stringify({ name }) }); await load(); }
     catch (e) { toast(e.message); }
   }
   // 새 카드: 누르자마자 세부 창 (제목·속성값·내용). 제목을 쓰고 닫으면 그때 파일이 만들어진다
   const presetKeys = () => (board?.propKeys || []).filter((k) => ["select", "multi"].includes(typeOf(k)));
   const defaultFolder = () => (opts.groupBy === "folder" ? document.querySelector(".kb-col:not(.collapsed)")?.dataset.key : null) ?? board.columns[0]?.key ?? "";
-  function openNew(folder, preset = {}) {
+  function openNew(folder, preset = {}, { raw = false } = {}) {
     if (!board) return;
     const pre = { ...preset };
-    if (opts.groupBy !== "folder" && folder !== undefined && folder !== null && !board.columns.some((c) => c.key === folder)) {
+    if (!raw && opts.groupBy !== "folder" && folder !== undefined && folder !== null && !board.columns.some((c) => c.key === folder)) {
       // 속성으로 묶은 보드의 열: 그 열의 값을 미리 넣는다
       const p = opts.groupBy.slice(5);
       if (folder !== "\u0000" && !(p in pre)) pre[p] = typeOf(p) === "multi" ? [folder] : coerce(typeOf(p), folder);
@@ -564,6 +1003,10 @@ const KB = {};
     $("#kb-filter-btn").classList.toggle("on", n > 0);
     $("#kb-filter-btn .badge").textContent = n ? String(n) : "";
     const gs = $("#kb-group"); gs.innerHTML = "";
+    $("#kb-group-lbl").textContent = isTable() ? "묶기" : "열 기준";
+    $("#kb-new .lbl").textContent = isTable() || isMemo() ? "새 페이지" : "카드 추가";
+    $("#kb-q").placeholder = isMemo() ? "하위 페이지 검색  ( / )" : isTable() ? "메모 검색  ( / )" : "카드 검색  ( / )";
+    if (isTable()) gs.append(new Option("묶지 않음", "none"));
     gs.append(new Option("폴더별", "folder"));
     for (const k of board?.propKeys || []) gs.append(new Option(`${k}별`, `prop:${k}`));
     gs.value = opts.groupBy;
@@ -572,6 +1015,12 @@ const KB = {};
     sb.querySelector(".lbl").textContent = isManual() ? "직접 정렬" : `${sortLabel(first.key)} ${first.dir === "desc" ? "↓" : "↑"}`;
     sb.querySelector(".badge").textContent = opts.sorts.length > 1 ? `+${opts.sorts.length - 1}` : "";
     if ($("#kb-q") !== document.activeElement) $("#kb-q").value = opts.filter.q;
+    let chip = $("#kb-folder-chip");
+    if (!chip) { chip = el("button", "kb-folder-chip"); chip.id = "kb-folder-chip"; chip.type = "button"; $("#kb-filter-btn").before(chip); }
+    chip.hidden = !opts.filter.folder;
+    chip.innerHTML = ""; chip.title = "폴더 거르기 끄기";
+    if (opts.filter.folder) { chip.append(el("span", null, "▸ " + opts.filter.folder.split("/").map(colLabel).join(" › "))); chip.insertAdjacentHTML("beforeend", svg("i-x")); }
+    chip.onclick = () => { opts.filter.folder = ""; save(); render(); renderTree(); };
   }
   $("#kb-q").addEventListener("input", (e) => { opts.filter.q = e.target.value; save(); render(); });
   $("#kb-group").onchange = (e) => { opts.groupBy = e.target.value; opts.colOrder = []; save(); render(); };
@@ -627,7 +1076,7 @@ const KB = {};
     pop.append(foot);
   }
   $("#kb-trash").onclick = () => openTrash("kanban");
-  $("#kb-new").onclick = () => openNew(null);
+  $("#kb-new").onclick = () => (isMemo() ? openNew(opts.filter.folder || "", {}, { raw: true }) : openNew(null));
 
   // 필터 창
   $("#kb-filter-btn").onclick = (e) => {
@@ -711,10 +1160,44 @@ const KB = {};
       t.querySelector("input").onchange = (ev) => { opts[key] = ev.target.checked; save(); render(); };
       pop.append(t);
     };
-    segRow("카드 크기", "size", [["s", "작게"], ["m", "보통"], ["l", "크게"]]);
-    range("미리보기 줄 수", "previewLines", 0, 10, 1, "줄");
-    range("열 너비", "colWidth", 220, 440, 10, "px");
-    pop.append(el("div", "kb-pop-sub", "카드에 보일 속성"));
+    if (!isTable()) {
+      segRow("카드 크기", "size", [["s", "작게"], ["m", "보통"], ["l", "크게"]]);
+      range("미리보기 줄 수", "previewLines", 0, 10, 1, "줄");
+      range("열 너비", "colWidth", 220, 440, 10, "px");
+    }
+    if (isTable()) {
+      pop.append(el("div", "kb-pop-sub", "표에 보일 열 · ⠿ 를 끌어 순서 바꾸기"));
+      const list = el("div", "kb-tcol-list");
+      let dragC = null;
+      for (const f of allTableFields()) {
+        const shown = tableShown(f.key);
+        const r = el("label", "kb-pop-row kb-tcol-row" + (shown ? "" : " off")); r.draggable = true;
+        r.ondragstart = (e) => { dragC = f.key; r.classList.add("dragging"); e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", f.label); };
+        r.ondragend = () => { dragC = null; r.classList.remove("dragging"); };
+        r.ondragover = (e) => { if (!dragC || dragC === f.key) return; e.preventDefault(); r.classList.add("over"); };
+        r.ondragleave = () => r.classList.remove("over");
+        r.ondrop = (e) => {
+          e.preventDefault(); r.classList.remove("over"); if (!dragC || dragC === f.key) return;
+          const keys = allTableFields().map((x) => x.key);
+          moveTableCol(dragC, f.key, keys.indexOf(dragC) < keys.indexOf(f.key)); $("#kb-opt-btn").click();
+        };
+        const grip = el("span", "grip", "⠿"); grip.title = "끌어서 순서 바꾸기"; grip.setAttribute("aria-hidden", "true");
+        const cb = document.createElement("input"); cb.type = "checkbox"; cb.className = "lp-check"; cb.checked = shown; cb.disabled = !!f.fixed;
+        cb.setAttribute("aria-label", `${f.label} 열 보이기`);
+        cb.onchange = () => { setTableShown(f.key, cb.checked); $("#kb-opt-btn").click(); };
+        r.append(grip, cb, el("span", "g", f.glyph), el("span", "n", f.label));
+        if (f.fixed) r.title = "제목 열은 늘 보여요";
+        list.append(r);
+      }
+      pop.append(list);
+      const all = el("div", "kb-tcol-acts");
+      const showAll = el("button", "text-btn small-link", "모두 보이기"); showAll.type = "button";
+      showAll.onclick = () => { opts.tableHidden = []; save(); render(); $("#kb-opt-btn").click(); };
+      const resetO = el("button", "text-btn small-link", "순서 처음대로"); resetO.type = "button";
+      resetO.onclick = () => { delete opts.tableOrder; save(); render(); $("#kb-opt-btn").click(); };
+      all.append(showAll, resetO); pop.append(all);
+    }
+    if (!isTable()) pop.append(el("div", "kb-pop-sub", "카드에 보일 속성"));
     const pr = el("div", "kb-chips");
     for (const k of board.propKeys) {
       const shown = (opts.showProps ?? board.propKeys).includes(k);
@@ -725,7 +1208,7 @@ const KB = {};
       };
       pr.append(b);
     }
-    pop.append(pr);
+    if (!isTable()) pop.append(pr);   // 표는 위 '표에 보일 열' 에서
     if (board.propKeys.length) {
       pop.append(el("div", "kb-pop-sub", "속성 종류 · ⠿ 를 끌어 순서 바꾸기"));
       let dragK = null;
@@ -750,11 +1233,18 @@ const KB = {};
         r.append(s2); pop.append(r);
       }
     }
-    toggle("태그 보이기", "showTags");
-    toggle("체크리스트 진행률 보이기", "showTasks");
-    segRow("날짜", "showDate", [["mtime", "수정한 날"], ["ctime", "만든 날"], ["none", "숨김"]]);
+    if (!isTable()) {   // 표에서는 위 '표에 보일 열'에서 고른다
+      toggle("태그 보이기", "showTags");
+      toggle("체크리스트 진행률 보이기", "showTasks");
+      segRow("날짜", "showDate", [["mtime", "수정한 날"], ["ctime", "만든 날"], ["none", "숨김"]]);
+    }
     toggle("폴더 이름 앞 번호·기호 숨기기", "stripPrefix");
-    toggle("완료 열 카드 흐리게", "dimDone");
+    if (!isTable()) toggle("완료 열 카드 흐리게", "dimDone");
+    if (isTable() && Object.keys(opts.colWidths).length) {
+      const rw = el("button", "btn ghost small", "표 열 너비 처음대로"); rw.type = "button";
+      rw.onclick = () => { opts.colWidths = {}; save(); render(); pop.hidden = true; };
+      pop.append(rw);
+    }
     if (opts.hiddenCols.length) {
       pop.append(el("div", "kb-pop-sub", "숨긴 열"));
       const hr = el("div", "kb-chips");
@@ -765,23 +1255,14 @@ const KB = {};
       }
       pop.append(hr);
     }
-    pop.append(el("div", "kb-pop-sub", "보드 폴더"));
-    const rootRow = el("div", "kb-root-row");
-    const ri = document.createElement("input"); ri.value = board.root; ri.setAttribute("aria-label", "보드 폴더 경로");
-    const rb = el("button", "btn ghost small", "적용"); rb.type = "button";
-    rb.onclick = async () => {
-      try { await api("/api/kanban/root", { method: "PUT", body: JSON.stringify({ root: ri.value }) }); opts.colOrder = []; save(); board = null; await load(); pop.hidden = true; }
-      catch (err) { toast(err.message); }
-    };
-    rootRow.append(ri, rb); pop.append(rootRow);
-    pop.append(el("p", "hint", "이 폴더 바로 아래 폴더들이 열이 됩니다"));
+    pop.append(el("p", "hint", "폴더 경로 · 보기 형식(칸반·표·메모) · 메모 여는 방식은 사이드바 폴더의 ⋯ 에서 바꿔요"));
     pop.append(el("div", "kb-pop-sub", "옵시디언 보관함 ([[링크]] 검색 범위)"));
     const vRow = el("div", "kb-root-row");
     const vi = document.createElement("input"); vi.placeholder = "비우면 자동 (.obsidian 이 있는 폴더)"; vi.setAttribute("aria-label", "보관함 폴더 경로");
     loadPages().then((v) => { vi.value = v.vault || ""; });
     const vb = el("button", "btn ghost small", "적용"); vb.type = "button";
     vb.onclick = async () => {
-      try { const r = await api("/api/kanban/vault", { method: "PUT", body: JSON.stringify({ vault: vi.value }) }); vi.value = r.vault; await loadPages(); toast(`보관함: 메모 ${vault.pages.length}개`); }
+      try { const r = await kapi("/api/kanban/vault", { method: "PUT", body: JSON.stringify({ vault: vi.value }) }); vi.value = r.vault; await loadPages(); toast(`보관함: 메모 ${vault.pages.length}개`); }
       catch (err) { toast(err.message); }
     };
     vRow.append(vi, vb); pop.append(vRow);
@@ -801,7 +1282,7 @@ const KB = {};
       const b = el("button", "kb-view" + (opts.activeView === idx ? " on" : ""), name); b.type = "button";
       b.onclick = () => {
         opts.activeView = idx;
-        if (idx === null) { opts.filter = { ...KB_DEFAULTS.filter }; opts.sorts = []; opts.groupBy = "folder"; }
+        if (idx === null) { opts.filter = { ...KB_DEFAULTS.filter }; opts.sorts = []; opts.groupBy = isTable() ? "none" : "folder"; }
         else { const v = opts.views[idx]; opts.filter = structuredClone(v.filter); opts.sorts = sortsFrom(v); opts.groupBy = v.groupBy; }
         save(); render();
       };
@@ -829,6 +1310,351 @@ const KB = {};
     box.append(add);
   }
 
+  // ---------- 왼쪽 사이드바: 연결한 폴더 · 하위 폴더 · 메모 (노션 사이드바처럼) ----------
+  let tree = [], openId = null, boardDrag = null;
+  const treeExp = new Set(store.get("kbTreeOpen", []));
+  const treeShown = () => store.get("kbTree", true);
+  function setTree(on) { store.set("kbTree", on); $("#kanban").classList.toggle("tree-off", !on); renderBoards(); }
+  $("#kanban").classList.toggle("tree-off", !treeShown());
+  $("#kb-tree-hide").onclick = () => setTree(false);
+  const TREE_W = 240, setTreeW = (w) => $("#kanban").style.setProperty("--kb-tree-w", `${Math.max(180, Math.min(480, w))}px`);
+  setTreeW(Number(store.get("kbTreeW", TREE_W)) || TREE_W);
+  {
+    const rz = $("#kb-tree-rz");
+    rz.onmousedown = (e) => {
+      e.preventDefault();
+      const x0 = e.clientX, w0 = $("#kb-tree").getBoundingClientRect().width;
+      document.body.classList.add("kb-resizing");
+      const mv = (ev) => setTreeW(w0 + ev.clientX - x0);
+      const up = () => {
+        removeEventListener("mousemove", mv); removeEventListener("mouseup", up); document.body.classList.remove("kb-resizing");
+        const w = Math.round($("#kb-tree").getBoundingClientRect().width);
+        if (w > 0) store.set("kbTreeW", w);   // 사이드바가 숨어 있을 때는 저장하지 않는다
+      };
+      addEventListener("mousemove", mv); addEventListener("mouseup", up);
+    };
+    rz.ondblclick = () => { setTreeW(TREE_W); store.set("kbTreeW", TREE_W); };
+    rz.onkeydown = (e) => {   // 키보드: ← → 로 10px 씩
+      if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+      e.preventDefault();
+      const w = $("#kb-tree").getBoundingClientRect().width + (e.key === "ArrowRight" ? 10 : -10);
+      setTreeW(w); store.set("kbTreeW", Math.max(180, Math.min(480, Math.round(w))));
+    };
+  }
+  $("#kb-tree-add").onclick = (e) => { e.stopPropagation(); openBoardPop(null, $("#kb-tree-add")); };
+  async function loadTree() {
+    try { tree = (await api("/api/kanban/tree")).boards; } catch { return; }
+    if (!store.get("kbTreeOpen", null) && boardId) treeExp.add(boardId + ":");   // 처음에는 지금 보드만 펼침
+    renderTree();
+  }
+  const saveExp = () => store.set("kbTreeOpen", [...treeExp]);
+  const ICON_FOLDER = '<svg class="ic" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>';
+  const ICON_PAGE = '<svg class="ic" viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg>';
+  function renderTree() {
+    const box = $("#kb-tree-body"); if (!box) return;
+    const st = box.scrollTop; box.innerHTML = "";
+    for (const b of tree) {
+      const key = b.id + ":", open = treeExp.has(key), on = b.id === boardId && !opts.filter.folder && !openId;
+      const row = treeRow(0, open, !!(b.folders.length || b.pages.length), VIEW_NAMES[b.view]?.[1] || "▥", b.name, "kb-tn-board" + (on ? " on" : "") + (b.exists ? "" : " missing"));
+      row.title = `${b.name} · ${VIEW_NAMES[b.view]?.[0]} 보기`;
+      row.querySelector(".tw").onclick = (e) => { e.stopPropagation(); toggleExp(key); };
+      row.onclick = () => selectBoard(b.id);
+      const m = el("button", "icon-btn tiny kb-tn-menu"); m.type = "button"; m.innerHTML = svg("i-more"); m.setAttribute("aria-label", `'${b.name}' 설정`);
+      m.title = "이름 · 보기 형식 · 폴더 경로";
+      m.onclick = (e) => { e.stopPropagation(); const bb = boards.find((x) => x.id === b.id); if (bb) openBoardPop(bb, m); };
+      row.append(addBtn(b.id, "", b.name), m);
+      // 끌어서 순서 바꾸기 (연결한 폴더끼리)
+      row.draggable = true;
+      row.ondragstart = (e) => { boardDrag = b.id; row.classList.add("dragging"); e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", b.name); };
+      row.ondragend = () => { boardDrag = null; box.querySelectorAll(".drop-before, .drop-after, .dragging").forEach((x) => x.classList.remove("drop-before", "drop-after", "dragging")); };
+      row.ondragover = (e) => {
+        if (!boardDrag || boardDrag === b.id) return;
+        e.preventDefault();
+        const r = row.getBoundingClientRect(), after = e.clientY > r.top + r.height / 2;
+        row.classList.toggle("drop-after", after); row.classList.toggle("drop-before", !after);
+      };
+      row.ondragleave = () => row.classList.remove("drop-before", "drop-after");
+      row.ondrop = async (e) => {
+        if (!boardDrag || boardDrag === b.id) return;
+        e.preventDefault();
+        const after = row.classList.contains("drop-after"), from = boards.findIndex((x) => x.id === boardDrag);
+        let to = boards.findIndex((x) => x.id === b.id) + (after ? 1 : 0);
+        if (from < to) to--;
+        const id = boardDrag; boardDrag = null;
+        try { boards = (await api(`/api/kanban/boards/${id}/move`, { method: "POST", body: JSON.stringify({ index: to }) })).boards; await loadTree(); renderBoards(); }
+        catch (err) { toast(err.message); }
+      };
+      box.append(row);
+      if (newFolderAt === key) box.append(newFolderRow(b.id, "", 1));
+      if (open) treeKids(box, b.id, b, 1, b.view === "memo" ? rootName(b.id) : null);
+    }
+    box.scrollTop = st;
+  }
+  function treeRow(depth, open, hasKids, glyph, label, cls) {
+    const r = el("div", "kb-tn " + cls); r.setAttribute("role", "treeitem"); r.tabIndex = 0;
+    r.style.setProperty("--d", depth);
+    const tw = el("span", "tw" + (hasKids ? "" : " none"), hasKids ? (open ? "▾" : "▸") : "");
+    const g = el("span", "g"); g.innerHTML = glyph;
+    r.append(tw, g, el("span", "n", label));
+    if (hasKids) r.setAttribute("aria-expanded", String(open));
+    r.onkeydown = (e) => {
+      if (e.key === "Enter") { e.preventDefault(); r.click(); }
+      if ((e.key === "ArrowRight" && !open) || (e.key === "ArrowLeft" && open)) { if (hasKids) { e.preventDefault(); tw.click(); } }
+    };
+    return r;
+  }
+  function treeKids(box, bid, node, depth, hideTitle = null) {
+    const memoBoard = tree.find((x) => x.id === bid)?.view === "memo";
+    for (const f of node.folders) {
+      const key = `${bid}:${f.path}`, open = treeExp.has(key);
+      const on = bid === boardId && opts.filter.folder === f.path && !openId;
+      const r = treeRow(depth, open, !!(f.folders.length || f.pages.length), ICON_FOLDER, colLabel(f.name), "kb-tn-folder" + (on ? " on" : ""));
+      r.title = f.path;
+      r.querySelector(".tw").onclick = (e) => { e.stopPropagation(); toggleExp(key); };
+      r.onclick = () => selectFolder(bid, f.path, key);
+      r.append(addBtn(bid, f.path, colLabel(f.name)));
+      box.append(r);
+      if (newFolderAt === key) box.append(newFolderRow(bid, f.path, depth + 1));
+      if (open) treeKids(box, bid, f, depth + 1, memoBoard ? f.name : null);
+    }
+    for (const pg of node.pages) {
+      if (hideTitle !== null && pg.title === hideTitle) continue;   // 메모 보기: 폴더 페이지는 폴더 줄이 대신한다
+      const r = treeRow(depth, false, false, ICON_PAGE, pg.title, "kb-tn-page" + (bid === boardId && openId === pg.id ? " on" : ""));
+      r.onclick = () => openPage(bid, pg.id);
+      box.append(r);
+    }
+  }
+  // 사이드바 + : 이 폴더 안에 페이지 · 폴더 추가
+  let newFolderAt = null;
+  const rootName = (bid) => (boards.find((x) => x.id === bid)?.root || "").split(/[\\/]/).filter(Boolean).pop() || "";
+  function addBtn(bid, path, label) {
+    const a = el("button", "icon-btn tiny kb-tn-add"); a.type = "button"; a.innerHTML = svg("i-plus");
+    a.title = `'${label}' 안에 페이지·폴더 추가`; a.setAttribute("aria-label", a.title);
+    a.onclick = (e) => {
+      e.stopPropagation();
+      const pop = $("#kb-tree-pop"); pop.innerHTML = "";
+      const item = (ic, t, fn) => { const b = el("button", "kb-pop-item kb-tree-pop-item"); b.type = "button"; b.innerHTML = ic; b.append(el("span", null, t)); b.onclick = () => { pop.hidden = true; fn(); }; pop.append(b); };
+      item(ICON_PAGE, "페이지 추가", () => addPage(bid, path));
+      item(ICON_FOLDER, "폴더 추가", () => { newFolderAt = `${bid}:${path}`; treeExp.add(newFolderAt); saveExp(); renderTree(); });
+      placePop(pop, a, true);
+    };
+    return a;
+  }
+  function newFolderRow(bid, parent, depth) {
+    const r = el("div", "kb-tn kb-tn-new"); r.style.setProperty("--d", depth);
+    const g = el("span", "g"); g.innerHTML = ICON_FOLDER;
+    const i = document.createElement("input"); i.className = "kb-tn-input"; i.placeholder = "새 폴더 이름 · Enter"; i.setAttribute("aria-label", "새 폴더 이름");
+    r.append(el("span", "tw none"), g, i);
+    let busy = false;
+    const finish = async (ok) => {
+      if (busy) return; busy = true;
+      const name = i.value.trim(); newFolderAt = null;
+      if (ok && name) {
+        try {
+          const r2 = await api(`/api/kanban/column?board=${encodeURIComponent(bid)}`, { method: "POST", body: JSON.stringify({ name, parent }) });
+          treeExp.add(`${bid}:${r2.name}`); saveExp();
+          if (bid === boardId) await load();
+          await loadTree(); toast(`'${name}' 폴더를 만들었어요`);
+          return;
+        } catch (err) { toast(err.message); }
+      }
+      renderTree();
+    };
+    i.onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); finish(true); } if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); finish(false); } };
+    i.onblur = () => finish(true);
+    setTimeout(() => i.focus(), 0);
+    return r;
+  }
+  async function addPage(bid, path) {
+    await closeCard();
+    if (bid !== boardId) await switchBoard(bid);
+    treeExp.add(`${bid}:${path}`); saveExp();
+    openNew(path, {}, { raw: true });
+  }
+
+  function toggleExp(key) { treeExp.has(key) ? treeExp.delete(key) : treeExp.add(key); saveExp(); renderTree(); }
+  async function selectBoard(bid) {
+    await closeCard();
+    await switchBoard(bid);
+    if (opts.filter.folder) { opts.filter.folder = ""; save(); }
+    render(); renderTree();
+  }
+  // 폴더를 누르면: 표는 그 폴더(와 안쪽)만 보이게, 칸반은 그 열로 이동
+  async function selectFolder(bid, path, key) {
+    await closeCard();
+    await switchBoard(bid);
+    const top = path.split("/")[0];
+    if (!isTable() && !isMemo() && opts.groupBy === "folder" && !path.includes("/")) {
+      if (opts.filter.folder) { opts.filter.folder = ""; save(); render(); }
+      const col = [...document.querySelectorAll(".kb-col")].find((c) => c.dataset.key === top);
+      if (col) { col.scrollIntoView({ behavior: "smooth", inline: "start", block: "nearest" }); col.classList.add("flash"); setTimeout(() => col.classList.remove("flash"), 900); }
+    } else { opts.filter.folder = path; save(); render(); }
+    renderTree();
+  }
+  async function openPage(bid, id) {
+    if (bid !== boardId) await switchBoard(bid);
+    await openCard(id);
+  }
+  // 열려 있는 메모를 닫고(저장까지) 기다린다
+  async function closeCard() {
+    const d = $("#kb-dlg");
+    if (d.open) { const closed = new Promise((r) => d.addEventListener("close", r, { once: true })); d.close(); await closed; }
+    await savePromise;
+  }
+  // 메모: 노션처럼 전체 페이지(기본) 또는 팝업
+  const pageMode = () => (board?.open || "popup") === "page";   // 연결한 폴더마다 정한다
+  $("#kb-main").append($("#kb-dlg"));
+  function renderCrumb(c) {
+    const nav = $("#kb-crumb"); nav.innerHTML = "";
+    const b = boards.find((x) => x.id === boardId);
+    const seg = (label, fn) => { const x = el("button", "kb-crumb-i", label); x.type = "button"; x.onclick = fn; nav.append(x); };
+    const sep = () => nav.append(el("span", "sep", "/"));
+    seg(b?.name || "보드", () => selectBoard(boardId));
+    if (c.folder === null) { sep(); nav.append(el("span", "kb-crumb-i plain", c.vaultPath || "보관함")); }
+    else if (c.folder) {
+      const parts = c.folder.split("/");
+      parts.forEach((p, i) => { sep(); const path = parts.slice(0, i + 1).join("/"); seg(colLabel(p), () => selectFolder(boardId, path, `${boardId}:${path}`)); });
+    }
+    sep(); nav.append(el("span", "kb-crumb-i plain cur", c.title || "새 메모"));
+  }
+
+  // ---------- 메모 보기: 폴더를 노션 페이지처럼 ----------
+  // 폴더와 같은 이름의 메모(폴더 페이지)가 대시보드. 그 아래에 하위 폴더 · 페이지
+  const ICON_EDIT = '<svg class="ic" viewBox="0 0 24 24"><path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16z"/><path d="m13.5 6.5 4 4"/></svg>';
+  const noteCache = new Map();   // id → 전체 내용 (수정 시각이 같으면 다시 읽지 않는다)
+  function folderNoteId(folder) {
+    const base = folder ? folder.split("/").pop() : rootName(boardId);
+    return (folder ? folder + "/" : "") + base + ".md";
+  }
+  function memoGo(path) { opts.filter.folder = path; save(); render(); renderTree(); $("#kb-board").scrollTop = 0; }
+  function renderMemo(host) {
+    const folder = opts.filter.folder || "";
+    const b = boards.find((x) => x.id === boardId);
+    const page = el("article", "kb-memo");
+    // 경로
+    const crumb = el("nav", "kb-memo-crumb"); crumb.setAttribute("aria-label", "위치");
+    const go = (label, path, cur) => { const x = el("button", "kb-crumb-i" + (cur ? " cur" : ""), label); x.type = "button"; x.onclick = () => memoGo(path); crumb.append(x); };
+    go(b?.name || "보드", "", !folder);
+    if (folder) {
+      const parts = folder.split("/");
+      parts.forEach((p, i) => { crumb.append(el("span", "sep", "/")); go(colLabel(p), parts.slice(0, i + 1).join("/"), i === parts.length - 1); });
+    }
+    page.append(crumb);
+    // 제목 + 편집
+    const noteId = folderNoteId(folder), note = board.cards.find((c) => c.id === noteId);
+    const head = el("div", "kb-memo-head");
+    head.append(el("h1", "kb-memo-title", folder ? colLabel(folder.split("/").pop()) : (b?.name || rootName(boardId))));
+    if (note) {
+      const ed = el("button", "btn ghost small"); ed.type = "button"; ed.innerHTML = `${ICON_EDIT}<span>편집</span>`;
+      ed.title = "이 폴더 페이지 고치기 (본문을 두 번 눌러도 돼요)"; ed.onclick = () => openCard(noteId);
+      head.append(ed);
+    }
+    page.append(head);
+    const bodyBox = el("div", "kb-memo-body");
+    page.append(bodyBox);
+    if (note) fillNote(bodyBox, note);
+    else {
+      const empty = el("div", "kb-memo-empty");
+      empty.append(el("p", null, "이 폴더의 페이지가 아직 없어요. 자주 여는 링크, 할 일, 메모를 모아 두는 대시보드로 써 보세요"));
+      const mk = el("button", "btn ghost small"); mk.type = "button"; mk.innerHTML = `${svg("i-plus")}<span>폴더 페이지 만들기</span>`;
+      mk.onclick = async () => {
+        try {
+          const base = noteId.split("/").pop().replace(/\.md$/, "");
+          const r = await kapi("/api/kanban/card", { method: "POST", body: JSON.stringify({ folder, title: base, templateKeys: [], content: "" }) });
+          await load(); openCard(r.id);
+        } catch (err) { toast(err.message); }
+      };
+      empty.append(mk);
+      bodyBox.append(empty);
+    }
+    // 하위 폴더 · 페이지
+    const subs = board.columns.map((c) => c.key).filter((k) => k && (folder ? k.startsWith(folder + "/") && !k.slice(folder.length + 1).includes("/") : !k.includes("/")));
+    const pages = board.cards.filter((c) => c.folder === folder && c.id !== noteId && passes(c))
+      .sort((x, y) => x.title.localeCompare(y.title, "ko", { numeric: true }));
+    const sec = el("section", "kb-memo-subs");
+    const closed = (opts.subsClosed || []).includes(folder);
+    const sh = el("div", "kb-memo-subs-head");
+    const tg = el("button", "kb-memo-subs-toggle"); tg.type = "button"; tg.setAttribute("aria-expanded", String(!closed));
+    tg.title = closed ? "하위 페이지 펼치기" : "하위 페이지 접기";
+    tg.append(el("span", "chev", closed ? "▸" : "▾"), el("h2", null, "하위 페이지"), el("span", "kb-col-count", String(subs.length + pages.length)));
+    tg.onclick = () => { const set = new Set(opts.subsClosed || []); closed ? set.delete(folder) : set.add(folder); opts.subsClosed = [...set]; save(); render(); };
+    sh.append(tg);
+    sec.classList.toggle("closed", closed);
+    const addP = el("button", "text-btn small-link"); addP.type = "button"; addP.textContent = "+ 페이지"; addP.onclick = () => openNew(folder, {}, { raw: true });
+    const addF = el("button", "text-btn small-link"); addF.type = "button"; addF.textContent = "+ 폴더";
+    addF.onclick = () => { newFolderAt = `${boardId}:${folder}`; treeExp.add(newFolderAt); saveExp(); if (!treeShown()) setTree(true); renderTree(); };
+    sh.append(addP, addF);
+    sec.append(sh);
+    const grid = el("div", "kb-memo-grid");
+    for (const k of subs) {
+      const n = board.cards.filter((c) => c.folder === k || c.folder.startsWith(k + "/")).length;
+      const it = el("button", "kb-memo-item folder"); it.type = "button";
+      const g = el("span", "g"); g.innerHTML = ICON_FOLDER;
+      it.append(g, el("span", "t", colLabel(k.split("/").pop())), el("span", "m", `메모 ${n}개`));
+      it.onclick = () => memoGo(k);
+      grid.append(it);
+    }
+    for (const c of pages) {
+      const it = el("button", "kb-memo-item"); it.type = "button";
+      const g = el("span", "g"); g.innerHTML = ICON_PAGE;
+      it.append(g, el("span", "t", c.title));
+      const pv = previewText(c.preview); if (pv) it.append(el("span", "p", pv));
+      it.append(el("span", "m", `${fmtDate(c.modified.replace("T", " "))} 수정`));
+      it.onclick = () => openCard(c.id);
+      grid.append(it);
+    }
+    if (!subs.length && !pages.length) grid.append(el("p", "hint", opts.filter.q ? "검색에 맞는 페이지가 없어요" : "아직 하위 페이지가 없어요"));
+    sec.append(grid);
+    page.append(sec);
+    host.append(page);
+  }
+  async function fillNote(box, note) {
+    let full = noteCache.get(note.id);
+    if (!full || full.mtime !== note.mtime) {
+      box.append(el("p", "kb-muted", "불러오는 중…"));
+      try { full = { ...(await kapi(`/api/kanban/card?id=${encodeURIComponent(note.id)}`)), mtime: note.mtime }; noteCache.set(note.id, full); }
+      catch (err) { box.innerHTML = ""; box.append(el("p", "err", err.message)); return; }
+      if (!box.isConnected) return;
+    }
+    box.innerHTML = "";
+    const props = Object.entries(full.props).filter(([k, v]) => !SYS_KEYS.includes(k) && !empty(v));
+    if (props.length) {
+      const pt = el("div", "kb-memo-props");
+      for (const [k, v] of props) {
+        const t = typeOf(k), val = el("span", "v");
+        if (t === "select" || t === "multi") for (const x of listOf(v)) val.append(optChip(k, x));
+        else if (t === "checkbox") val.textContent = truthy(v) ? "✓" : "—";
+        else if (t === "url" && safeUrl(v)) { const a = el("a", null, String(v)); a.href = safeUrl(v); a.target = "_blank"; a.rel = "noopener"; val.append(a); }
+        else val.textContent = t === "date" ? fmtDate(v) : propStr(v);
+        pt.append(el("span", "k", k), val);
+      }
+      box.append(pt);
+    }
+    const md = el("div", "kb-memo-md kb-body-view");
+    md.innerHTML = full.body.trim() ? mdToHtml(full.body, full.folder) : '<p class="kb-muted">비어 있어요. 편집을 눌러 써 보세요</p>';
+    md.title = "두 번 누르면 편집";
+    md.ondblclick = (e) => { if (!e.target.closest("a, input, .kb-wiki, .kb-file")) openCard(note.id); };
+    md.onclick = (e) => {
+      const fl = e.target.closest(".kb-file");
+      if (fl) { e.preventDefault(); openFile(fileOf(fl), full.folder, e.shiftKey); return; }
+      const w = e.target.closest(".kb-wiki"); if (w) { e.preventDefault(); openByTitle(w.dataset.t || w.textContent); }
+    };
+    // 체크리스트: 눌러서 바로 체크 (파일에 저장)
+    md.onchange = async (e) => {
+      const box2 = e.target.closest("input[type=checkbox][data-line]"); if (!box2) return;
+      const lines = full.body.split("\n"), n = Number(box2.dataset.line);
+      lines[n] = lines[n].replace(/\[( |x|X)\]/, box2.checked ? "[x]" : "[ ]");
+      const body = lines.join("\n"), content = full.content.slice(0, full.content.length - full.body.length) + body;
+      try {
+        const r = await kapi(`/api/kanban/card?id=${encodeURIComponent(note.id)}`, { method: "PATCH", body: JSON.stringify({ content }) });
+        undoStack.push({ type: "restore", token: r.token, label: "체크리스트" });
+        full.body = body; full.content = content;
+      } catch (err) { toast(err.message); box2.checked = !box2.checked; }
+      load({ quiet: true });
+    };
+    box.append(md);
+  }
+
   // 작은 창 위치
   function placePop(pop, anchor, alignLeft = false) {
     for (const p of document.querySelectorAll(".kb-pop")) if (p !== pop) p.hidden = true;
@@ -842,9 +1668,12 @@ const KB = {};
   });
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") for (const p of document.querySelectorAll(".kb-pop")) p.hidden = true;
+    if (document.body.dataset.view === "kanban" && (e.ctrlKey || e.metaKey) && (e.key === "\\" || e.code === "Backslash")) { e.preventDefault(); setTree(!treeShown()); return; }
     if (document.body.dataset.view !== "kanban" || document.querySelector("dialog[open]")) return;
     if (e.target.closest("input, textarea, select")) return;
     if (e.key === "/") { e.preventDefault(); $("#kb-q").focus(); }
+    // Alt+1 … Alt+9: 연결한 폴더 탭 바꾸기
+    if (e.altKey && !e.ctrlKey && /^Digit[1-9]$/.test(e.code)) { const b = boards[Number(e.code.slice(5)) - 1]; if (b) { e.preventDefault(); switchBoard(b.id); } }
     if ((e.ctrlKey || e.metaKey) && !e.shiftKey && (e.key === "z" || e.key === "Z")) { e.preventDefault(); undoLast(); }
     if (e.key === "n" || e.key === "N") { e.preventDefault(); $("#kb-new").click(); }
     if (!e.ctrlKey && !e.metaKey && !e.altKey && (e.key === "]" || e.code === "BracketRight")) {
@@ -857,8 +1686,9 @@ const KB = {};
   const kf = $("#kb-form");
   let cur = null, curOrig = null, propRows = [];
   async function openCard(id) {
+    await closeCard();
     let c;
-    try { c = await api(`/api/kanban/card?id=${encodeURIComponent(id)}`); } catch (e) { toast(e.message); return; }
+    try { c = await kapi(`/api/kanban/card?id=${encodeURIComponent(id)}`); } catch (e) { toast(e.message); return; }
     fillCard(c);
   }
   function fillCard(c) {
@@ -870,7 +1700,8 @@ const KB = {};
       fs.append(new Option(c.vaultPath || "보관함", "")); fs.disabled = true;
     } else {
       fs.disabled = false;
-      for (const col of board.columns) fs.append(new Option(colLabel(col.key) + (opts.stripPrefix && col.key ? `  (${col.key})` : ""), col.key));
+      for (const col of board.columns) fs.append(new Option(colLabel(col.key) + (opts.stripPrefix && col.key && colLabel(col.key) !== col.key ? `  (${col.key})` : ""), col.key));
+      if (!board.columns.some((x) => x.key === c.folder)) fs.append(new Option(c.folder ? c.folder.split("/").map(colLabel).join(" / ") : "(맨 위)", c.folder));
       fs.value = c.folder;
     }
     loadPages();
@@ -888,7 +1719,12 @@ const KB = {};
       : (board.root.replace(/[\\/]+$/, "") + "\\" + c.id.replaceAll("/", "\\"));
     $("#kb-open-obs").href = `obsidian://open?path=${encodeURIComponent(abs)}`;
     $("#kb-err").textContent = "";
-    $("#kb-dlg").showModal();
+    const dlg = $("#kb-dlg");
+    dlg.classList.toggle("page", pageMode());
+    dlg.querySelector(".hint-inline").textContent = pageMode() ? "뒤로·Esc 로 닫거나 다른 메모를 열면 저장돼요" : "Esc·바깥 클릭으로 닫으면 저장돼요";
+    if (!dlg.open) { if (pageMode()) dlg.show(); else dlg.showModal(); }
+    dlg.scrollTop = 0;
+    openId = c.id; renderCrumb(c); renderTree();
     setBody(c.body);
     curOrig = snapshot();
     setTimeout(() => (c.isNew ? kf.title.focus() : mde ? mde.codemirror.focus() : kf.body.focus()), 30);
@@ -897,7 +1733,7 @@ const KB = {};
   async function savePropOrder(keys) {
     const all = [...keys.filter((k) => board.propKeys.includes(k)), ...board.propKeys.filter((k) => !keys.includes(k))];
     board.propKeys = all; render();
-    try { await api("/api/kanban/proporder", { method: "PUT", body: JSON.stringify({ keys: all }) }); } catch (e) { toast(e.message); }
+    try { await kapi("/api/kanban/proporder", { method: "PUT", body: JSON.stringify({ keys: all }) }); } catch (e) { toast(e.message); }
   }
   const known = (k) => !!k && (board.propKeys.includes(k) || !!board.schema?.[k]);
   const rowType = (r) => { const k = r.k.trim(); return r.type || (known(k) ? typeOf(k) : "text"); };
@@ -925,9 +1761,30 @@ const KB = {};
       const tb = el("button", "kb-type-btn", typeInfo(t)[2]); tb.type = "button";
       tb.title = `${typeInfo(t)[1]} · 눌러서 종류 바꾸기`; tb.setAttribute("aria-label", `${r.k || "새 속성"} 종류: ${typeInfo(t)[1]}`);
       tb.onclick = (e) => { e.stopPropagation(); openTypeMenu(tb, r); };
-      const k = document.createElement("input"); k.value = r.k; k.className = "k"; k.setAttribute("aria-label", "속성 이름"); k.readOnly = r.orig;
-      k.oninput = () => { r.k = k.value; };
-      k.onchange = () => { if (!r.type && known(r.k.trim())) renderPropRows(); };
+      const k = document.createElement("input"); k.value = r.k; k.className = "k"; k.setAttribute("aria-label", "속성 이름");
+      // 이미 있는 속성(이 메모나 보드에 있는 것): 이름을 바꾸면 보드의 모든 메모에서 바꾼다 (노션처럼). 새로 추가한 줄은 그냥 이름 입력
+      const boardKey = r.orig || (r.k && board.propKeys.includes(r.k)) ? r.k : null;
+      if (boardKey) k.title = "이름을 바꾸면 이 보드의 모든 메모에서 바뀌어요";
+      k.oninput = () => { if (!boardKey) r.k = k.value; };
+      k.onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); k.blur(); } else if (e.key === "Escape" && boardKey && k.value !== boardKey) { e.preventDefault(); e.stopPropagation(); k.value = boardKey; k.blur(); } };
+      k.onchange = async () => {
+        if (!boardKey) { if (!r.type && known(r.k.trim())) renderPropRows(); return; }
+        const nk = k.value.trim();
+        if (!nk || nk === boardKey) { k.value = boardKey; return; }
+        try {
+          const res = await kapi("/api/kanban/prop/rename", { method: "POST", body: JSON.stringify({ old: boardKey, new: nk }) });
+          r.k = nk;
+          // 열려 있는 메모도 새 이름 기준으로 (닫을 때 예전 이름으로 되돌려 저장하지 않게)
+          if (cur && !cur.isNew && cur.props && boardKey in cur.props) {
+            try { const fresh = await kapi(`/api/kanban/card?id=${encodeURIComponent(cur.id)}`); cur.content = fresh.content; cur.props = fresh.props; cur.body = fresh.body; } catch {}
+          }
+          board.propKeys = board.propKeys.map((x) => (x === boardKey ? nk : x));
+          if (board.schema?.[boardKey]) { board.schema[nk] = board.schema[boardKey]; delete board.schema[boardKey]; }
+          for (const row of propRows) if (row !== r && row.k === boardKey) row.k = nk;
+          toast(`'${boardKey}' → '${nk}' 이름을 바꿨어요 (메모 ${res.count}개)`);
+          renderPropRows(); load();
+        } catch (err) { toast(err.message); k.value = boardKey; }
+      };
       let v;
       if (t === "checkbox") {
         v = el("label", "v kb-check-v");
@@ -958,9 +1815,15 @@ const KB = {};
       } else {
         v = document.createElement("input"); v.className = "v";
         if (t === "number") { v.type = "text"; v.inputMode = "decimal"; v.value = propStr(r.val); v.placeholder = "숫자"; }
-        else if (t === "date") {
-          v.type = "date"; const m = String(r.val ?? "").match(/^\d{4}-\d{2}-\d{2}/); v.value = m ? m[0] : "";
-          if (!m && !empty(r.val)) { v.type = "text"; v.value = propStr(r.val); }
+        else if (t === "date") {   // 숫자만 쳐도 2026-11-01 로 · 달력에서 고르기 · 한 번에 지우기
+          const f = dateField(propStr(r.val), (val) => set(val));
+          v = f.input; v.classList.add("v");
+          v.setAttribute("aria-label", `${r.k || "속성"} 값`);
+          row.append(tb, k, f.wrap);
+          const x0 = el("button", "icon-btn tiny"); x0.type = "button"; x0.innerHTML = svg("i-x"); x0.setAttribute("aria-label", "속성 지우기"); x0.title = "속성 지우기";
+          x0.onclick = () => { r.deleted = true; renderPropRows(); };
+          row.append(x0); box.append(row);
+          return;
         }
         else if (t === "url") { v.type = "url"; v.value = propStr(r.val); v.placeholder = "https://"; }
         else {
@@ -1015,7 +1878,7 @@ const KB = {};
     const strip = (v) => (t === "multi" ? listOf(v).filter((x) => x !== name) : "");
     let fail = 0;
     for (const c of users) {
-      try { await api(`/api/kanban/card?id=${encodeURIComponent(c.id)}`, { method: "PATCH", body: JSON.stringify({ props: { [k]: strip(c.props[k]) } }) }); c.props[k] = strip(c.props[k]); }
+      try { await kapi(`/api/kanban/card?id=${encodeURIComponent(c.id)}`, { method: "PATCH", body: JSON.stringify({ props: { [k]: strip(c.props[k]) } }) }); c.props[k] = strip(c.props[k]); }
       catch { fail++; }
     }
     if (r && listOf(r.val).includes(name)) { r.val = strip(r.val); r.dirty = true; }   // 편집 중인 카드는 닫을 때 저장
@@ -1123,7 +1986,7 @@ const KB = {};
   const ico = (path) => `<svg class="ic" viewBox="0 0 24 24">${path}</svg>`;
   let mde = null, suggest = null, savePromise = Promise.resolve();
   let vault = { vault: "", pages: [] };
-  async function loadPages() { try { vault = await api("/api/kanban/pages"); } catch {} return vault; }
+  async function loadPages() { try { vault = await kapi("/api/kanban/pages"); } catch {} return vault; }
   function editor() {
     if (mde || typeof EasyMDE === "undefined") return mde;
     const toggleTask = (ed) => {
@@ -1153,6 +2016,8 @@ const KB = {};
         { name: "ordered-list", action: EasyMDE.toggleOrderedList, title: "번호 목록", icon: ico('<path d="M10 6h10M10 12h10M10 18h10M4 5h1v4M4 9h2M4 15h2l-2 3h2"/>') },
         { name: "quote", action: EasyMDE.toggleBlockquote, title: "인용", icon: ico('<path d="M7 7h4v5H6V9a2 2 0 0 1 1-2zM15 7h4v5h-5V9a2 2 0 0 1 1-2zM6 12c0 2.5 1 4 3 5M14 12c0 2.5 1 4 3 5"/>') },
         { name: "code", action: EasyMDE.toggleCodeBlock, title: "코드", icon: ico('<path d="m8 8-4 4 4 4M16 8l4 4-4 4"/>') },
+        { name: "image", action: () => pickImages(), title: "이미지 넣기 (붙여넣기·끌어 놓기도 돼요)", icon: ico('<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="m21 16-5-5-9 9"/>') },
+        { name: "file-link", action: () => pickFileLinks(), title: "PC 파일 링크 넣기 (한글·엑셀 등, 누르면 바로 열려요)", icon: ico('<path d="m21.4 11.1-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/>') },
         { name: "link", action: EasyMDE.drawLink, title: "링크", icon: ico('<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"/>') },
         { name: "hr", action: EasyMDE.drawHorizontalRule, title: "구분선", icon: ico('<path d="M4 12h16"/>') },
         "|",
@@ -1160,11 +2025,22 @@ const KB = {};
       ],
     });
     // 실시간 미리보기: 커서 줄만 기호, 나머지는 그려서 보여 준다
-    LiveMD.attach(mde.codemirror, { onLink: (t) => openByTitle(t) });
+    LiveMD.attach(mde.codemirror, { onLink: (t) => openByTitle(t), imgSrc: (n) => imgUrl(n, cur?.folder), onFile: (f, reveal) => openFile(f, cur?.folder, reveal) });
+    // 이미지 붙여넣기 · 끌어 놓기 → 옵시디언 첨부 위치에 저장하고 ![[이름]] 넣기
+    const imgFiles = (dt) => [...(dt?.files || [])].filter((f) => f.type.startsWith("image/"));
+    mde.codemirror.on("paste", (cm, e) => { const fs = imgFiles(e.clipboardData); if (fs.length) { e.preventDefault(); insertImages(fs, true); } });
+    mde.codemirror.on("drop", (cm, e) => {
+      const fs = imgFiles(e.dataTransfer); if (!fs.length) return;
+      e.preventDefault();
+      const pos = cm.coordsChar({ left: e.clientX, top: e.clientY }); cm.setCursor(pos);
+      insertImages(fs, false);
+    });
     // [[ 를 치면 제목 검색 목록 (창 안에 붙여야 모달 위에 보인다)
     suggest = LiveMD.wikiSuggest(mde.codemirror, () => vault.pages.filter((pg) => !cur || pg.id !== cur.id), $("#kb-dlg"));
     // 미리보기에서 체크리스트를 누르면 본문 글자도 바뀐다
     mde.codemirror.getWrapperElement().parentElement.addEventListener("click", (e) => {
+      const fl = e.target.closest(".editor-preview .kb-file");
+      if (fl) { e.preventDefault(); openFile(fileOf(fl), cur?.folder, e.shiftKey); return; }
       const box = e.target.closest(".editor-preview input[type=checkbox]");
       if (!box) return;
       const n = Number(box.dataset.line); if (Number.isNaN(n)) return;
@@ -1177,6 +2053,60 @@ const KB = {};
     return mde;
   }
   const bodyValue = () => (mde ? mde.value() : kf.body.value);
+  // 이미지 주소: 서버가 보관함에서 찾아 준다 (메모가 있는 폴더 기준)
+  const imgUrl = (name, folder) => `/api/kanban/image?board=${encodeURIComponent(boardId || "")}&folder=${encodeURIComponent(folder ?? "@vault")}&name=${encodeURIComponent(name)}`;
+  // ---------- PC 파일 링크: [이름](file:///C:/…) · [[보고서.hwpx]] ----------
+  const fileOf = (elx) => (elx.dataset.path ? { path: elx.dataset.path } : { name: elx.dataset.name });
+  async function openFile(f, folder, reveal = false) {
+    try {
+      const r = await kapi("/api/files/open", { method: "POST", body: JSON.stringify({ ...f, folder: folder ?? "@vault", reveal }) });
+      toast(`${reveal ? "폴더에서 보여 줬어요" : "열었어요"}: ${r.path.split(/[\\/]/).pop()}`);
+    } catch (err) { toast(err.message); }
+  }
+  // file:/// 주소로 (괄호·빈칸은 % 로 바꿔야 마크다운 링크가 끊기지 않는다)
+  const fileUrl = (path) => "file:///" + path.replace(/\\/g, "/").split("/")
+    .map((seg, i) => (i === 0 && /^[A-Za-z]:$/.test(seg) ? seg : encodeURIComponent(seg).replace(/[()]/g, (c) => "%" + c.charCodeAt(0).toString(16).toUpperCase())))
+    .join("/");
+  async function pickFileLinks() {
+    const cm = mde?.codemirror; if (!cm) return;
+    let paths;
+    try { paths = (await api("/api/files/pick", { method: "POST", body: JSON.stringify({ start: store.get("kbLastFileDir", "") }) })).paths; }
+    catch (err) { toast(err.message); return; }
+    if (!paths.length) return;
+    store.set("kbLastFileDir", paths[0].replace(/[\\/][^\\/]*$/, ""));
+    const links = paths.map((pth) => `[${pth.split(/[\\/]/).pop().replace(/[[\]]/g, "")}](${fileUrl(pth)})`);
+    cm.replaceSelection(links.join(paths.length > 1 ? "\n" : " "));
+    cm.focus();
+    toast(paths.length > 1 ? `파일 링크 ${paths.length}개를 넣었어요` : "파일 링크를 넣었어요 · 누르면 기본 프로그램으로 열려요");
+  }
+
+  function pickImages() {
+    const i = document.createElement("input"); i.type = "file"; i.accept = "image/*"; i.multiple = true;
+    i.onchange = () => { if (i.files.length) insertImages([...i.files], false); };
+    i.click();
+  }
+  async function insertImages(files, pasted) {
+    const cm = mde?.codemirror; if (!cm || !cur) return;
+    const stamp = () => { const d = new Date(), z = (n) => String(n).padStart(2, "0"); return `${d.getFullYear()}${z(d.getMonth() + 1)}${z(d.getDate())}${z(d.getHours())}${z(d.getMinutes())}${z(d.getSeconds())}`; };
+    const out = [];
+    for (const f of files) {
+      const ext = (f.name.match(/\.[a-z0-9]+$/i)?.[0] || "." + (f.type.split("/")[1] || "png").replace("jpeg", "jpg").replace("svg+xml", "svg")).toLowerCase();
+      const name = pasted || !f.name || /^image\.\w+$/i.test(f.name) ? `Pasted image ${stamp()}${ext}` : f.name;
+      try {
+        const r = await fetch(`/api/kanban/image?board=${encodeURIComponent(boardId || "")}&folder=${encodeURIComponent(cur.folder ?? "@vault")}&name=${encodeURIComponent(name)}`,
+          { method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: f });
+        const body = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(body.detail || `오류 ${r.status}`);
+        out.push(`![[${body.name}]]`);
+      } catch (err) { toast(`'${f.name || "이미지"}'를 넣지 못했어요: ${err.message}`); }
+    }
+    if (!out.length) return;
+    const pos = cm.getCursor(), line = cm.getLine(pos.line);
+    const pre = pos.ch > 0 && line.slice(0, pos.ch).trim() ? "\n" : "";
+    cm.replaceSelection(pre + out.join("\n") + "\n");
+    cm.focus();
+    toast(out.length > 1 ? `이미지 ${out.length}개를 넣었어요` : "이미지를 넣었어요");
+  }
   function setBody(v) {
     const ed = editor();
     if (ed) {
@@ -1187,18 +2117,26 @@ const KB = {};
   }
 
   function esc(s) { return s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]); }
+  let mdFolder = null;   // mdToHtml 이 그리는 메모의 폴더 (이미지 찾기용)
+  const IMG_RE = /\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i;
   function inline(s) {
     return esc(s)
+      .replace(/!\[\[([^\]|]+)(?:\|(\d+))?\]\]/g, (m, n, w) => IMG_RE.test(n.trim()) ? `<img class="kb-img" src="${esc(imgUrl(n.trim().replace(/&amp;/g, "&"), mdFolder))}" alt="${n}"${w ? ` style="width:${w}px"` : ""}>` : m)
+      .replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (m, alt, u) => /^https?:/i.test(u) || IMG_RE.test(u) ? `<img class="kb-img" src="${/^https?:/i.test(u) ? u : esc(imgUrl(u.replace(/&amp;/g, "&"), mdFolder))}" alt="${alt}">` : m)
       .replace(/`([^`]+)`/g, "<code>$1</code>")
       .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>").replace(/__([^_]+)__/g, "<strong>$1</strong>")
       .replace(/(^|[^*])\*([^*]+)\*/g, "$1<em>$2</em>").replace(/~~([^~]+)~~/g, "<del>$1</del>").replace(/==([^=]+)==/g, "<mark>$1</mark>")
       .replace(/!\[\[([^\]]+)\]\]/g, '<span class="kb-muted">[첨부: $1]</span>')
-      .replace(/\[\[([^\]|]+)\|([^\]]+)\]\]/g, '<span class="kb-wiki">$2</span>').replace(/\[\[([^\]]+)\]\]/g, '<span class="kb-wiki">$1</span>')
+      .replace(/\[([^\]]+)\]\((file:[^)\s]+)\)/g, '<a class="kb-file" href="#" data-path="$2" title="열기 · Shift+클릭: 폴더에서 보기">$1</a>')
+      .replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (m, t, label) => (/\.[A-Za-z0-9]{1,8}$/.test(t.trim()) && !/\.md$/i.test(t.trim())
+        ? `<a class="kb-file" href="#" data-name="${t.trim()}" title="열기 · Shift+클릭: 폴더에서 보기">${label || t}</a>`
+        : `<span class="kb-wiki" data-t="${t}">${label || t}</span>`))
       .replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
       .replace(/(^|\s)(https?:\/\/[^\s<]+)/g, '$1<a href="$2" target="_blank" rel="noopener">$2</a>')
       .replace(/(^|\s)#([0-9A-Za-z가-힣_\-/]*[A-Za-z가-힣_\-/][0-9A-Za-z가-힣_\-/]*)/g, '$1<span class="kb-tag">#$2</span>');
   }
-  function mdToHtml(md) {
+  function mdToHtml(md, folder) {
+    mdFolder = folder === undefined ? (cur?.folder ?? null) : folder;
     const lines = md.split("\n"), out = [];
     let list = null, code = false, codeBuf = [];
     const close = () => { if (list) { out.push(`</${list}>`); list = null; } };
@@ -1247,6 +2185,7 @@ const KB = {};
       .map((r) => r.querySelector(".kb-check-v input, .kb-opt-v, input.v")).filter(Boolean)];
     const editorEl = mde ? mde.codemirror : kf.body;
     e.preventDefault(); e.stopPropagation();
+    if (from === kf.title && !e.shiftKey) { editorEl.focus(); return; }   // 제목 → 바로 내용 (속성은 건너뜀)
     let i = stops.indexOf(from);
     if (i < 0) {   // 다른 곳에 있으면 문서 순서로 다음/앞 칸
       const after = stops.findIndex((x) => from.compareDocumentPosition(x) & Node.DOCUMENT_POSITION_FOLLOWING);
@@ -1265,29 +2204,136 @@ const KB = {};
   $("#kb-dlg").addEventListener("close", () => { $("#kb-help").hidden = true; const p = $("#kb-dlg-pop"); if (p) p.hidden = true; });
   $("#kb-x").onclick = () => $("#kb-dlg").close();
   $("#kb-cancel").onclick = () => $("#kb-dlg").close();
-  $("#kb-dlg").addEventListener("close", () => { suggest?.close(); if (kbDirty()) savePromise = saveCard(); else cur = null; });
+  $("#kb-dlg").addEventListener("close", () => { suggest?.close(); openId = null; renderTree(); if (kbDirty()) savePromise = saveCard(); else cur = null; });
+  $("#kb-back").onclick = () => $("#kb-dlg").close();
+
+  // ---------- 이전 버전 (고칠 때마다 남긴 백업 · 30일) ----------
+  $("#kb-history").onclick = async (e) => {
+    e.stopPropagation();
+    if (!cur || cur.isNew) return;
+    const anchor = $("#kb-history"), id = cur.id, title = cur.title;
+    let list;
+    try { list = (await kapi(`/api/kanban/versions?id=${encodeURIComponent(id)}`)).versions; } catch (err) { toast(err.message); return; }
+    const fmt = (at) => { const m = at.match(/^\d{4}-(\d{2})-(\d{2}) (\d{2}:\d{2})/); return m ? `${+m[1]}월 ${+m[2]}일 ${m[3]}` : at; };
+    const showList = () => {
+      const pop = dlgPop(); pop.classList.add("kb-ver-pop");
+      pop.append(el("div", "kb-pop-title", "이전 버전"), el("p", "hint", "고쳐서 저장할 때마다 바로 전 내용이 30일 동안 남아요. 눌러서 보고 되돌릴 수 있어요"));
+      if (!list.length) pop.append(el("p", "hint", "아직 남은 이전 버전이 없어요"));
+      for (const v of list) {
+        const b = el("button", "kb-pop-item kb-ver-item"); b.type = "button";
+        b.append(el("span", "at", `${fmt(v.at)} 저장 전`), el("span", "pv", v.preview || "(내용 없음)"));
+        b.onclick = () => showOne(v);
+        pop.append(b);
+      }
+      placePop(pop, anchor);
+    };
+    const showOne = async (v) => {
+      let data;
+      try { data = await kapi(`/api/kanban/version?token=${encodeURIComponent(v.token)}`); } catch (err) { toast(err.message); return; }
+      const pop = dlgPop(); pop.classList.add("kb-ver-pop");
+      const head = el("div", "kb-ver-head");
+      const back = el("button", "text-btn small-link", "← 목록"); back.type = "button"; back.onclick = showList;
+      head.append(back, el("span", "kb-pop-title", `${fmt(v.at)} 저장 전`));
+      const pre = el("div", "kb-ver-body kb-body-view"); pre.innerHTML = data.body.trim() ? mdToHtml(data.body) : '<p class="kb-muted">(내용 없음)</p>';
+      const go = el("button", "btn primary small", "이 버전으로 되돌리기"); go.type = "button";
+      go.onclick = async () => {
+        if (!confirm(`'${title}' 메모를 ${fmt(v.at)} 저장 전 내용으로 되돌릴까요?\n지금 내용은 이전 버전에 남아서 다시 되돌릴 수 있어요`)) return;
+        pop.hidden = true;
+        await closeCard();   // 고치던 내용이 있으면 먼저 저장
+        try {
+          const r = await kapi(`/api/kanban/version/restore?id=${encodeURIComponent(id)}`, { method: "POST", body: JSON.stringify({ token: v.token }) });
+          undoStack.push({ type: "restore", token: r.backup, label: `'${title}' 버전 되돌리기` });
+          toast("이전 버전으로 되돌렸어요 · Ctrl+Z 로 다시 되돌리기");
+          await load(); openCard(id);
+        } catch (err) { toast(err.message); }
+      };
+      pop.append(head, pre, go);
+      placePop(pop, anchor);
+    };
+    showList();
+  };
 
   // [[페이지]] 링크를 누르면: 지금 카드를 저장하고 그 페이지를 연다 (없으면 같은 열에 새로 만든다, 옵시디언처럼)
   async function openByTitle(title) {
     const folder = cur?.folder ?? "";   // 보관함 메모에서 만든 새 페이지는 보드 맨 위 폴더에
     const t = title.split("#")[0].trim();
-    $("#kb-dlg").close();
-    await savePromise;
+    await closeCard();
     await load();
     await loadPages();
     const byTitle = (x) => vault.pages.filter((pg) => x(pg.title)).sort((a, b) => b.inBoard - a.inBoard)[0];
     let target = byTitle((v) => v === t) || byTitle((v) => v.toLowerCase() === t.toLowerCase());
     if (!target) {
       try {
-        const r = await api("/api/kanban/card", { method: "POST", body: JSON.stringify({ folder, title: t, templateKeys: board.propKeys }) });
+        const r = await kapi("/api/kanban/card", { method: "POST", body: JSON.stringify({ folder, title: t, templateKeys: board.propKeys }) });
         toast(`'${t}' 페이지가 없어 새로 만들었어요`); await load(); target = { id: r.id };
       } catch (e) { toast(e.message); return; }
     }
     openCard(target.id);
   }
-  KB.openByTitle = openByTitle;
   kf.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); $("#kb-dlg").close(); } });
   kf.onsubmit = (e) => { e.preventDefault(); $("#kb-dlg").close(); };
+
+  // ---------- AI 제목: 제목을 비우고 닫으면 내용을 요약해 제목을 붙인다 (설정 · 카드 화면에서 켜고 끄기) ----------
+  const aiOn = () => store.get("aiTitle", true) !== false;
+  function syncAi() {
+    const on = aiOn();
+    $("#kb-ai").setAttribute("aria-pressed", String(on));
+    kf.title.placeholder = on ? "제목 (비워 두면 AI가 내용을 요약해 붙여요)" : "제목";
+    if ($("#ai-title")) $("#ai-title").checked = on;
+  }
+  $("#kb-ai").onclick = () => { store.set("aiTitle", !aiOn()); syncAi(); toast(aiOn() ? "AI 제목을 켰어요" : "AI 제목을 껐어요"); };
+  $("#ai-title").onchange = () => { store.set("aiTitle", $("#ai-title").checked); syncAi(); };
+  // 통화 · 면담 상대를 넣을 속성 (보드마다 속성이 달라도 이름이 같으면 들어간다). 기본: 담당자
+  const personProp = () => (store.get("aiPersonProp", "담당자") || "").trim();
+  $("#ai-person-prop").onchange = () => store.set("aiPersonProp", $("#ai-person-prop").value.trim());
+  $("#open-side")?.addEventListener("click", async () => {
+    syncAi();
+    $("#ai-person-prop").value = personProp();
+    const dl = $("#ai-person-props"); dl.innerHTML = "";
+    for (const k of board?.propKeys || []) if (!["date", "number", "checkbox", "url"].includes(typeOf(k))) dl.append(new Option(k));
+    try {
+      const s = await kapi("/api/ai/title/status");
+      $("#ai-title-hint").textContent = s.hasKey
+        ? `제목을 비우고 닫으면 내용을 요약해 제목(용건)을 붙이고, 통화 · 면담 상대는 위 속성에 넣어요 (비어 있을 때만). 오늘 ${s.usedToday}/${s.perDay}회 사용 · 무료 한도 안에서만 쓰고, 넘으면 첫 줄을 제목으로`
+        : ".env 에 GEMINI_API_KEY 가 없어서 AI 대신 내용 첫 줄을 제목으로 써요";
+    } catch {}
+  });
+  syncAi();
+  // 내용 첫 줄 (AI 제목이 오기 전 임시 제목)
+  function firstLine(text) {
+    for (let l of text.split("\n")) {
+      l = l.replace(/^\s*(#+|[-*+]\s+\[[ xX]\]|[-*+]|\d+[.)]|>)\s*/, "").replace(/[\\/:*?"<>|#\[\]^`]/g, " ").replace(/\s+/g, " ").trim();
+      if (l) return l.length > 40 ? l.slice(0, 40).trim() + "…" : l;
+    }
+    return "";
+  }
+  const freeTitle = (t, folder, selfId) => {
+    const taken = new Set(board.cards.filter((x) => x.folder === folder && x.id !== selfId).map((x) => x.title));
+    if (!taken.has(t)) return t;
+    let n = 2; while (taken.has(`${t} (${n})`)) n++; return `${t} (${n})`;
+  };
+  // 카드는 바로 저장해 두고, AI 제목이 오면 (그 카드를 편집 중이 아닐 때) 이름을 바꾼다. 실패하면 임시 제목 그대로
+  async function aiRename(id, text, now) {
+    let r;
+    try { r = await kapi("/api/ai/title", { method: "POST", body: JSON.stringify({ text }) }); } catch { return; }
+    const t = (r.title || "").trim();
+    if (r.via !== "gemini" && r.via !== "cache") return;   // 한도 · 오류: 첫 줄 제목 그대로
+    await load();
+    const card = board.cards.find((x) => x.id === id);
+    if (!t || !card || card.title !== now) return;          // 그사이 사용자가 제목을 바꿨으면 두기
+    if (cur?.id === id) { toast(`AI 제목: '${t}' (카드를 편집 중이라 바꾸지 않았어요)`); return; }
+    const nt = freeTitle(t, card.folder, id);
+    // 상대는 사용자가 정한 속성에 (그 속성이 비어 있을 때만. 날짜 · 숫자 · 체크 속성이면 넣지 않는다)
+    const pk = personProp(), who = (r.person || "").trim(), body = { title: nt };
+    const pt = pk ? typeOf(pk) : null;
+    if (pk && who && empty(card.props[pk]) && !["date", "number", "checkbox", "url"].includes(pt)) body.props = { [pk]: pt === "multi" ? [who] : who };
+    try {
+      const res = await kapi(`/api/kanban/card?id=${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(body) });
+      undoStack.push({ type: "restore", token: res.token, label: "AI 제목" });
+      toast(`AI가 제목을 붙였어요: '${nt}'` + (body.props ? ` · ${pk}: ${who}` : "") + " · Ctrl+Z 로 되돌리기");
+    } catch (err) { toast("AI 제목을 붙이지 못했어요: " + err.message); }
+    load();
+  }
 
   // 되돌리기 목록 (Ctrl+Z, 할 일 화면에서 입력 칸 밖일 때)
   const undoStack = [];
@@ -1295,15 +2341,14 @@ const KB = {};
     const u = undoStack.pop();
     if (!u) { toast("되돌릴 작업이 없어요"); return; }
     try {
-      if (u.type === "restore") await api("/api/kanban/restore", { method: "POST", body: JSON.stringify({ token: u.token }) });
-      if (u.type === "move") await api("/api/kanban/move", { method: "POST", body: JSON.stringify({ id: u.id, folder: u.folder }) });
-      if (u.type === "created") await api(`/api/kanban/card?id=${encodeURIComponent(u.id)}`, { method: "DELETE" });
-      if (u.type === "props") await api(`/api/kanban/card?id=${encodeURIComponent(u.id)}`, { method: "PATCH", body: JSON.stringify({ props: u.props }) });
+      if (u.type === "restore") await kapi("/api/kanban/restore", { method: "POST", body: JSON.stringify({ token: u.token }) });
+      if (u.type === "move") await kapi("/api/kanban/move", { method: "POST", body: JSON.stringify({ id: u.id, folder: u.folder }) });
+      if (u.type === "created") await kapi(`/api/kanban/card?id=${encodeURIComponent(u.id)}`, { method: "DELETE" });
+      if (u.type === "props") await kapi(`/api/kanban/card?id=${encodeURIComponent(u.id)}`, { method: "PATCH", body: JSON.stringify({ props: u.props }) });
       toast(`되돌렸어요: ${u.label}`);
     } catch (err) { toast("되돌리지 못했어요: " + err.message); }
     load();
   }
-  KB.undoLast = undoLast; KB.pushUndo = (u) => undoStack.push(u);
 
   async function createCard(c) {
     const text = bodyValue();
@@ -1316,14 +2361,16 @@ const KB = {};
       if (!empty(v) && v !== false) props[key] = v;
     }
     if (!title && !text.trim()) { toast("제목도 내용도 없어서 만들지 않았어요"); return; }
-    if (!title) title = "제목 없음";
+    const wantAi = !title && aiOn() && text.trim();
+    if (!title) title = firstLine(text) || "제목 없음";
     const folder = kf.folder.value;
     const taken = new Set(board.cards.filter((x) => x.folder === folder).map((x) => x.title));
     if (taken.has(title)) { let n = 2; while (taken.has(`${title} (${n})`)) n++; title = `${title} (${n})`; }
     try {
-      const r = await api("/api/kanban/card", { method: "POST", body: JSON.stringify({ folder, title, templateKeys: board.propKeys, props, content: text }) });
+      const r = await kapi("/api/kanban/card", { method: "POST", body: JSON.stringify({ folder, title, templateKeys: board.propKeys, props, content: text }) });
       undoStack.push({ type: "created", id: r.id, label: `'${title}' 만들기` });
-      toast(`'${title}' 카드를 만들었어요 · Ctrl+Z 로 되돌리기`);
+      toast(wantAi ? `카드를 만들었어요 · AI가 제목을 짓는 중…` : `'${title}' 카드를 만들었어요 · Ctrl+Z 로 되돌리기`);
+      if (wantAi) aiRename(r.id, text, title);
     } catch (err) { toast("만들지 못했어요: " + err.message); }
     load();
   }
@@ -1333,6 +2380,7 @@ const KB = {};
     if (c.isNew) return createCard(c);
     const body = {}, text = bodyValue();
     if (kf.title.value.trim() && kf.title.value.trim() !== c.title) body.title = kf.title.value.trim();
+    const wantAi = !kf.title.value.trim() && aiOn() && text.trim();   // 제목을 지우고 닫으면: 내용으로 새 제목
     if (text !== c.body) body.content = c.content.slice(0, c.content.length - c.body.length) + text;
     const props = {};
     const newTypes = [];
@@ -1351,14 +2399,15 @@ const KB = {};
     try {
       let id = c.id;
       if (Object.keys(body).length) {
-        const r = await api(`/api/kanban/card?id=${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(body) });
+        const r = await kapi(`/api/kanban/card?id=${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(body) });
         id = r.id; undoStack.push({ type: "restore", token: r.token, label: `'${c.title}' 수정` });
       }
       if (moveTo !== null) {
-        id = (await api("/api/kanban/move", { method: "POST", body: JSON.stringify({ id, folder: moveTo }) })).id;
+        id = (await kapi("/api/kanban/move", { method: "POST", body: JSON.stringify({ id, folder: moveTo }) })).id;
         undoStack.push({ type: "move", id, folder: c.folder, label: `'${c.title}' 옮기기` });
       }
-      toast("저장했어요 · Ctrl+Z 로 되돌리기");
+      toast(wantAi ? "저장했어요 · AI가 제목을 짓는 중…" : "저장했어요 · Ctrl+Z 로 되돌리기");
+      if (wantAi) aiRename(id, text, c.title);
     } catch (err) { toast("저장하지 못했어요: " + err.message); }
     load();
   }
@@ -1366,10 +2415,10 @@ const KB = {};
     if (cur?.isNew) { cur = null; $("#kb-dlg").close(); return; }   // 아직 안 만든 카드: 그냥 버린다
     if (!cur || !confirm(`'${cur.title}' 메모를 지울까요? 바로 뒤에 나오는 '되돌리기'로 살릴 수 있어요`)) return;
     try {
-      const r = await api(`/api/kanban/card?id=${encodeURIComponent(cur.id)}`, { method: "DELETE" });
+      const r = await kapi(`/api/kanban/card?id=${encodeURIComponent(cur.id)}`, { method: "DELETE" });
       cur = null; $("#kb-dlg").close(); await load();
       undoStack.push({ type: "restore", token: r.token, label: "메모 삭제" });
-      toast("메모를 휴지통으로 옮겼어요 · Ctrl+Z 로 되돌리기", { action: "되돌리기", onAction: async () => { await api("/api/kanban/restore", { method: "POST", body: JSON.stringify({ token: r.token }) }); load(); } });
+      toast("메모를 휴지통으로 옮겼어요 · Ctrl+Z 로 되돌리기", { action: "되돌리기", onAction: async () => { await kapi("/api/kanban/restore", { method: "POST", body: JSON.stringify({ token: r.token }) }); load(); } });
     } catch (err) { $("#kb-err").textContent = err.message; }
   };
 
@@ -1382,6 +2431,26 @@ const KB = {};
     }
   });
   KB.setView = setView;
+  // 통합 검색(Ctrl+K)에서: 할 일 화면 → 그 연결 폴더 → 메모 열기
+  KB.openCardIn = async (bid, id) => {
+    setView("kanban");
+    await closeCard();
+    if (bid && !boards.some((b) => b.id === bid)) await loadBoards();   // 다른 창에서 새로 연결한 폴더
+    if (bid && bid !== boardId && boards.some((b) => b.id === bid)) await switchBoard(bid);
+    for (let i = 0; i < 40 && (!board || loading); i++) { if (!board && !loading) await load(); else await new Promise((r) => setTimeout(r, 50)); }
+    if (board) await openCard(id);
+  };
+  // 단축키 '할 일 빠른 추가': 할 일 화면 → 정해 둔 폴더(보드 · 하위 폴더) → 새 카드 편집 창
+  KB.quickAdd = async (bid, folder) => {
+    setView("kanban");
+    await closeCard();
+    if (bid && !boards.some((b) => b.id === bid)) await loadBoards();   // 다른 창에서 새로 연결한 폴더
+    if (bid && boards.some((b) => b.id === bid) && bid !== boardId) await switchBoard(bid);
+    for (let i = 0; i < 40 && (!board || loading); i++) { if (!board && !loading) await load(); else await new Promise((r) => setTimeout(r, 50)); }
+    if (!board) return;
+    const f = folder == null || folder === "" && !board.columns.some((c) => c.key === "") && !isTable() && !isMemo() ? defaultFolder() : folder;
+    openNew(f, {}, { raw: true });
+  };
   KB.reload = () => load();
   setView(store.get("appView", "cal"));
 })();
