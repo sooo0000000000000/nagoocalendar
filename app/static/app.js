@@ -435,10 +435,21 @@ function checkbox(ev) {
   const cb = document.createElement("input");
   cb.type = "checkbox"; cb.className = "box"; cb.checked = ev.done; cb.disabled = !ev.canToggle;
   cb.setAttribute("aria-label", `${ev.title} ${ev.done ? "완료 해제" : "완료"}`);
-  if (!ev.canToggle) cb.title = "반복 일정은 네이버 캘린더에서 체크";
+  if (!ev.canToggle) cb.title = "반복 일정은 달력에서 날짜를 골라 체크해 주세요";
+  else if (ev.recurring) cb.title = "반복 일정 완료는 이 프로그램에서만 보여요";
   else if (ev.doneLocal) cb.title = "네이버가 완료 표시를 받지 않는 일정(네이버 예약 등)이라 이 대시보드에서만 완료로 보여요";
   cb.onclick = (e) => e.stopPropagation();
-  cb.onchange = () => toggleDone(ev, cb.checked, cb);
+  cb.onchange = async () => {
+    const done = cb.checked;
+    if (!ev.recurring) { toggleDone(ev, done, cb); return; }
+    const scope = await askScope({
+      title: `'${ev.title}' 반복 일정을 ${done ? "완료로 표시" : "완료 해제"}할까요?`,
+      body: "반복 일정 완료는 이 프로그램에만 기록돼요 (네이버 · 구글 캘린더에는 보이지 않아요)",
+      thisLabel: "이 날짜만", allLabel: "반복 전체", danger: false,
+    });
+    if (!scope) { cb.checked = !done; return; }
+    toggleDone(ev, done, cb, scope);
+  };
   return cb;
 }
 
@@ -733,13 +744,17 @@ function renderDay() {
   for (const ev of list) ul.append(agendaItem(ev));
 }
 
-async function toggleDone(ev, done, cb) {
+// 반복 일정 회차 id 의 앞부분 (같은 반복의 다른 회차도 이것으로 시작): 네이버 'naver|href|시작', 구글 'google|캘린더|원본_날짜'
+const seriesPrefix = (ev) => ev.id.slice(0, ev.id.lastIndexOf(ev.source === "naver" ? "|" : "_") + 1);
+async function toggleDone(ev, done, cb, scope) {
   cb.disabled = true;
   try {
-    const r = await api("/api/done", { method: "POST", body: JSON.stringify({ id: ev.id, done }) });
+    const r = await api("/api/done", { method: "POST", body: JSON.stringify({ id: ev.id, done, ...(scope ? { scope } : {}) }) });
     const local = !!r.local && done;
-    for (const x of events) if (x.id === ev.id) { x.done = done; x.doneLocal = local; }
-    for (const c of monthCache.values()) for (const k of ["naver", "google"]) for (const x of c[k] || []) if (x.id === ev.id) { x.done = done; x.doneLocal = local; }
+    const pre = scope === "all" ? seriesPrefix(ev) : null;
+    const hit = (x) => x.id === ev.id || (pre && x.id.startsWith(pre));
+    for (const x of events) if (hit(x)) { x.done = done; x.doneLocal = local; }
+    for (const c of monthCache.values()) for (const k of ["naver", "google"]) for (const x of c[k] || []) if (hit(x)) { x.done = done; x.doneLocal = local; }
     if (r.local) toast(done ? "네이버 예약 같은 일정은 네이버에 완료 표시를 할 수 없어서, 이 대시보드에서만 완료로 보여요" : "완료를 풀었어요 (대시보드에서만 표시하던 일정)", { ms: 5000 });
     indexByDay(); render();
   } catch (err) {
@@ -1335,11 +1350,21 @@ $("#toast-x").onclick = () => { toastShow($("#toast"), false); clearTimeout(toas
 $("#cancel-x").onclick = () => requestClose($("#dlg"), isDirty());
 // 삭제: 확인 창(반복 일정이면 '이 날짜만' / '반복 전체'), 지우기 전 백업 → 되돌리기
 function askDelete(ev) {
+  return askScope({
+    title: `'${ev.title}' 일정을 삭제할까요?`,
+    body: (ev.source === "naver" ? "네이버" : "구글") + " 캘린더에서도 지워집니다. 바로 뒤에 나오는 '되돌리기'로 복구할 수 있어요",
+    thisLabel: ev.recurring ? "이 날짜만 삭제" : "삭제", allLabel: ev.recurring ? "반복 전체 삭제" : null, danger: true,
+  });
+}
+// 확인 창: 'this' / 'all' / null(취소). allLabel 이 없으면 버튼 하나
+function askScope({ title, body, thisLabel, allLabel, danger }) {
   const d = $("#confirm-dlg");
-  $("#confirm-title").textContent = `'${ev.title}' 일정을 삭제할까요?`;
-  $("#confirm-body").textContent = (ev.source === "naver" ? "네이버" : "구글") + " 캘린더에서도 지워집니다. 바로 뒤에 나오는 '되돌리기'로 복구할 수 있어요";
-  $("#confirm-this").textContent = ev.recurring ? "이 날짜만 삭제" : "삭제";
-  $("#confirm-all").hidden = !ev.recurring;
+  $("#confirm-title").textContent = title;
+  $("#confirm-body").textContent = body;
+  $("#confirm-this").textContent = thisLabel;
+  $("#confirm-all").textContent = allLabel || "";
+  $("#confirm-all").hidden = !allLabel;
+  for (const b of [$("#confirm-this"), $("#confirm-all")]) { b.classList.toggle("danger-fill", danger); b.classList.toggle("primary", !danger); }
   return new Promise((resolve) => {
     const done = (v) => { d.close(); resolve(v); };
     $("#confirm-this").onclick = () => done("this");
@@ -1665,7 +1690,7 @@ async function checkNotify() {
   let list;
   list = await upcoming();
   for (const ev of list) {
-    if (!want[ev.source] || ev.done || isHidden(ev) || !ev.alarms?.length) continue;
+    if (!want[ev.source] || ev.done || !ev.alarms?.length) continue;   // 달력에서 숨긴 캘린더도 알린다
     const start = ev.allDay ? parseYmd(ev.start) : new Date(ev.start);
     for (const m of ev.alarms) {
       const at = start.getTime() - m * 60000;

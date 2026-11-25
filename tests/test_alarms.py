@@ -1,4 +1,4 @@
-"""일정 알림 (프로그램이 맡는 경우): 때가 되면 띄우고, 같은 알림은 한 번만, 숨긴 캘린더 · 완료 · 너무 늦은 것은 빼기, 10분 뒤 다시."""
+"""일정 알림 (프로그램이 맡는 경우): 때가 되면 띄우고, 같은 알림은 한 번만, 숨긴 캘린더도 알림, 완료 · 너무 늦은 것은 빼기, 10분 뒤 다시."""
 import json
 import time
 from datetime import datetime, timedelta
@@ -30,17 +30,17 @@ def test_fires_once_and_filters(center):
         ev("지금", now - timedelta(seconds=30)),                       # 30초 전에 시작 · 정시 알림 → 띄움
         ev("10분전알림", now + timedelta(minutes=10), alarms=(10,)),   # 10분 전 알림 → 지금 띄움
         ev("나중", now + timedelta(hours=2)),                          # 아직
-        ev("숨김", now, cal="숨김"),                                   # 숨긴 캘린더
+        ev("숨김", now, cal="숨김"),                                   # 달력에서 숨긴 캘린더도 알린다
         ev("완료", now, done=True),                                    # 완료한 일정
         ev("너무늦음", now - timedelta(minutes=20)),                   # 15분 넘게 지남
         ev("구글", now, source="google"),                              # 구글 알림은 꺼 둠
     ]
     c.tick()
-    assert sorted(a["title"] for a in c.queue()) == ["10분전알림", "지금"]
-    assert fired == [2]
+    assert sorted(a["title"] for a in c.queue()) == ["10분전알림", "숨김", "지금"]
+    assert fired == [3]
     c.next_refresh = 0
     c.tick()                                                           # 같은 알림은 다시 띄우지 않는다
-    assert len(c.queue()) == 2 and fired == [2]
+    assert len(c.queue()) == 3 and fired == [3]
     assert {a["when"] for a in c.queue()} == {"지금", "10분 전"}
 
 

@@ -27,6 +27,8 @@ import recurring_ical_events
 from icalendar import Calendar
 from lxml import etree
 
+from .store import series_done, set_series_done
+
 KST = ZoneInfo("Asia/Seoul")
 BASE = "https://caldav.calendar.naver.com/"
 NS = {"d": "DAV:", "c": "urn:ietf:params:xml:ns:caldav", "cs": "http://calendarserver.org/ns/",
@@ -311,6 +313,8 @@ class Naver:
         c = cals.get(r["cal_url"], {"name": "?", "color": "#03c75a"})
         s, e, allday = comp_times(comp)
         cat_color = str(comp.get("X-NAVER-CATEGORY-COLOR", "") or "")
+        local = getattr(self, "_local_done", set())
+        local_done = series_done(local, f"{r['href']}|{iso_utc(s)}", r["href"]) if recurring else r["href"] in local
         return {
             "id": "naver|" + r["href"] + ("|" + iso_utc(s) if recurring else ""),
             "source": "naver",
@@ -323,9 +327,9 @@ class Naver:
             "start": s.isoformat() if allday else to_dt(s).isoformat(),
             "end": e.isoformat() if allday else to_dt(e).isoformat(),
             "allDay": allday,
-            "done": str(comp.get("X-NAVER-COMPLETED", "")).upper() == "TRUE" or r["href"] in getattr(self, "_local_done", ()),
-            "doneLocal": r["href"] in getattr(self, "_local_done", ()),   # 대시보드에서만 완료 (네이버가 막는 일정)
-            "canToggle": not recurring,
+            "done": str(comp.get("X-NAVER-COMPLETED", "")).upper() == "TRUE" or local_done,
+            "doneLocal": local_done and not recurring,   # 대시보드에서만 완료 (네이버가 막는 일정)
+            "canToggle": True,            # 반복 일정은 이 프로그램에서만 완료 표시 ('이 날짜만' / '반복 전체')
             "canEdit": True,              # 반복 일정은 '반복 전체'를 고친다
             "canDelete": True,            # 반복 일정은 '이 날짜만' / '반복 전체' 를 골라 지운다
             "recurring": bool(recurring),
@@ -382,6 +386,8 @@ class Naver:
                 master = next((c for c in evs if c.get("RECURRENCE-ID") is None), evs[0])
                 ev = self._event_json(r, master, cals, r["recurring"])
                 ev["id"] = "naver|" + r["href"]
+                if r["recurring"]:   # 검색 결과는 반복 원본 하나: 회차를 모르므로 여기서는 완료 표시를 못 바꾼다
+                    ev["canToggle"] = False
                 out.append(ev)
             except Exception:
                 continue
@@ -493,6 +499,11 @@ class Naver:
                 ln = params + ":" + ",".join(moved)
             res.append(ln)
         return res
+
+    def set_recurring_done(self, href: str, occ: str, done: bool, scope: str):
+        """반복 일정 완료: 네이버에는 쓰지 않고 이 프로그램에만 기록 (occ = 회차 시작 UTC)."""
+        set_series_done(self.store, "naver_done", "href", f"{href}|{occ}", href, done, scope)
+        return True
 
     def set_done(self, href: str, done: bool):
         """네이버에 완료 표시를 쓴다. 네이버가 막는 일정(예: 네이버 예약이 넣은 일정 · 403)은

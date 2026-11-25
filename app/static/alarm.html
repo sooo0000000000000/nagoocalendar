@@ -50,7 +50,8 @@
   }
   const post = (path, body) => fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
   let busy = false;
-  async function render() {
+  // ring: 새 알림이 왔을 때만 소리 (프로그램 창은 미리 숨겨 둔 채 불러 두므로, 불러올 때는 울리지 않는다)
+  async function render(ring) {
     if (busy) return;
     busy = true;
     const list = document.getElementById("list");
@@ -81,6 +82,7 @@
     }
     list.querySelector(".btn.primary")?.focus();
     fit();
+    if (ring) beep();
   }
   // 프로그램 창: 알림 내용에 딱 맞는 높이로 (아래쪽 끝은 그대로 두고 위로 줄이거나 늘린다)
   function fit() {
@@ -104,14 +106,14 @@
     if (inApp) await post("/api/alarms/dismiss", { all: true }); else set("alarmQueue", []);
     closeMe();
   });
-  render();
+  render(!inApp);
   // 짧은 알림음 (브라우저가 막으면 조용히 넘어간다)
-  try {
+  function beep() { try {
     const ctx = new AudioContext(), o = ctx.createOscillator(), g = ctx.createGain();
     o.frequency.value = 880; g.gain.setValueAtTime(0.0001, ctx.currentTime);
     g.gain.exponentialRampToValueAtTime(0.15, ctx.currentTime + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 0.6);
     o.connect(g).connect(ctx.destination); o.start(); o.stop(ctx.currentTime + 0.6);
-  } catch {}
+  } catch {} }
 </script>
 </body>
 </html>

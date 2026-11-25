@@ -20,6 +20,8 @@ from google.oauth2.credentials import Credentials
 from google_auth_oauthlib.flow import InstalledAppFlow
 from googleapiclient.discovery import build
 
+from .store import series_done, set_series_done
+
 KST = ZoneInfo("Asia/Seoul")
 SCOPES = [
     "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
@@ -151,7 +153,7 @@ class Google:
             "start": ev["start"].get("date") or ev["start"].get("dateTime"),
             "end": ev["end"].get("date") or ev["end"].get("dateTime"),
             "allDay": allday,
-            "done": key in done,
+            "done": series_done(done, key, f"{c['id']}|{ev['recurringEventId']}") if ev.get("recurringEventId") else key in done,
             "canToggle": True,
             "canEdit": c["writable"],
             "canDelete": c["writable"],   # 반복 일정이면 이 회차만 지워진다
@@ -234,7 +236,12 @@ class Google:
                     return out
         return out
 
-    def set_done(self, key: str, done: bool):
+    def set_done(self, key: str, done: bool, scope: str | None = None):
+        """scope: 반복 일정 회차일 때만 'this'(이 날짜만) / 'all'(반복 전체)."""
+        cal_id, _, ev_id = key.partition("|")
+        if scope and "_" in ev_id:   # 반복 일정 회차 id: '<원본 id>_<날짜>'
+            set_series_done(self.store, "google_done", "key", key, f"{cal_id}|{ev_id.rsplit('_', 1)[0]}", done, scope)
+            return True
         if done:
             self.store.x("INSERT OR IGNORE INTO google_done(key) VALUES(?)", (key,))
         else:

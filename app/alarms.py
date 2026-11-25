@@ -3,7 +3,8 @@
 - 앞으로 9일 일정의 '알림 시각' 목록을 2분마다 새로 만들고, 20초마다는 시각만 비교한다 (가볍게).
 - 늦어도 15분 안이면 알린다 (PC 절전에서 깨어났거나 동기화가 늦은 경우).
 - 알린 것 · 띄울 알림 · '10분 뒤 다시'는 data/alarms.json 에 남는다 (다시 켜도 같은 알림을 또 띄우지 않게).
-- 설정(네이버/구글 알림 켜기 · 숨긴 캘린더 · 캘린더 색)은 화면 설정(data/settings.json)을 그대로 쓴다.
+- 달력에서 숨긴(체크 해제한) 캘린더의 일정도 알린다.
+- 설정(네이버/구글 알림 켜기 · 캘린더 색)은 화면 설정(data/settings.json)을 그대로 쓴다.
 """
 import json
 import threading
@@ -69,13 +70,13 @@ class AlarmCenter:
     def refresh(self):
         st = self._settings()
         want = {k for k, on in (("naver", st.get("notifyNaver", st.get("notify", False))), ("google", st.get("notifyGoogle", st.get("notify", False)))) if on}
-        hidden, colors = set(st.get("hiddenCals") or []), st.get("calColors") or {}
+        colors = st.get("calColors") or {}
         now = datetime.now(KST)
         triggers = []
         if want:
             for ev in self.get_events(want, now - timedelta(days=1), now + timedelta(days=9)):
                 key_cal = f"{ev.get('source')}|{ev.get('calendarId')}"
-                if ev.get("source") not in want or ev.get("done") or key_cal in hidden or not ev.get("alarms"):
+                if ev.get("source") not in want or ev.get("done") or not ev.get("alarms"):
                     continue
                 try:
                     s = start_of(ev)

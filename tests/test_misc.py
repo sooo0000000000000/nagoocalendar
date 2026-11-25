@@ -73,3 +73,20 @@ def test_log_rotation(tmp_path):
     for h in [h for h in root.handlers if isinstance(h, RotatingFileHandler)]:
         root.removeHandler(h)
         h.close()
+
+
+def test_recurring_done_this_and_all(tmp_path):
+    """반복 일정 완료: '이 날짜만' / '반복 전체', 전체 완료 중 한 회차만 해제."""
+    from app.store import Store, series_done, set_series_done
+    st = Store(tmp_path / "c.db")
+    T, C = "naver_done", "href"
+    done = lambda: {r[0] for r in st.q(f"SELECT {C} FROM {T}")}
+    a, b = "/r.ics|2026-11-25T00:00:00Z", "/r.ics|2026-11-26T00:00:00Z"
+    set_series_done(st, T, C, a, "/r.ics", True, "this")
+    assert series_done(done(), a, "/r.ics") and not series_done(done(), b, "/r.ics")
+    set_series_done(st, T, C, a, "/r.ics", True, "all")
+    assert series_done(done(), a, "/r.ics") and series_done(done(), b, "/r.ics")
+    set_series_done(st, T, C, b, "/r.ics", False, "this")
+    assert series_done(done(), a, "/r.ics") and not series_done(done(), b, "/r.ics")
+    set_series_done(st, T, C, a, "/r.ics", False, "all")
+    assert done() == set()
