@@ -259,16 +259,19 @@ def events(start: str, end: str, sources: str = "naver,google", fresh: bool = Fa
 class DoneReq(BaseModel):
     id: str
     done: bool
+    scope: str | None = None   # 반복 일정: 'this'(이 날짜만) / 'all'(반복 전체). 이 프로그램에만 기록한다
 
 
 @app.post("/api/done")
 def set_done(req: DoneReq):
     source, _, rest = req.id.partition("|")
     try:
+        scope = req.scope if req.scope in ("this", "all") else None
         if source == "naver" and naver:
-            ok = naver.set_done(rest, req.done)
+            href, _, occ = rest.partition("|")   # 반복 일정 회차 id: 'href|시작(UTC)'
+            ok = naver.set_recurring_done(href, occ, req.done, scope or "this") if occ else naver.set_done(rest, req.done)
         elif source == "google":
-            ok = google.set_done(rest, req.done)
+            ok = google.set_done(rest, req.done, scope)
         else:
             raise ValueError("알 수 없는 일정입니다.")
     except ValueError as e:

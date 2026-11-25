@@ -44,3 +44,30 @@ class Store:
     def xmany(self, sql, rows):
         with self.lock, self.db:
             self.db.executemany(sql, rows)
+
+
+# ---------- 반복 일정 완료 (이 프로그램에서만) ----------
+# 완료 표시 표(naver_done.href / google_done.key)에 세 가지를 넣는다:
+#   series        → 반복 전체 완료
+#   occ           → 이 회차만 완료
+#   "!" + occ     → 반복 전체 완료 중 이 회차만 완료 해제
+def series_done(done: set, occ: str, series: str) -> bool:
+    return occ in done or (series in done and "!" + occ not in done)
+
+
+def set_series_done(store: "Store", table: str, col: str, occ: str, series: str, done: bool, scope: str):
+    """occ 는 series 로 시작해야 한다 (반복 전체를 바꿀 때 회차 기록을 같이 지운다)."""
+    with store.lock, store.db:
+        ex = store.db.execute
+        if scope == "all":
+            pre = series + "|" if table == "naver_done" else series + "_"
+            ex(f"DELETE FROM {table} WHERE {col}=? OR substr({col},1,?)=? OR substr({col},1,?)=?",
+               (series, len(pre), pre, len(pre) + 1, "!" + pre))
+            if done:
+                ex(f"INSERT OR IGNORE INTO {table}({col}) VALUES(?)", (series,))
+            return
+        ex(f"DELETE FROM {table} WHERE {col} IN (?, ?)", (occ, "!" + occ))
+        if done:
+            ex(f"INSERT OR IGNORE INTO {table}({col}) VALUES(?)", (occ,))
+        elif store.db.execute(f"SELECT 1 FROM {table} WHERE {col}=?", (series,)).fetchone():
+            ex(f"INSERT OR IGNORE INTO {table}({col}) VALUES(?)", ("!" + occ,))

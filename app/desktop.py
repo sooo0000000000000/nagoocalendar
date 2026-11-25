@@ -206,31 +206,52 @@ class Desk:
         memory_level(self.win, h)
 
     # ---------- 알림 창 ----------
-    def open_alarm(self, w: int, h: int):
+    def make_alarm(self):
+        """알림 창을 처음부터 (숨긴 채) 만들어 둔다.
+        알림 때마다 뒤 스레드에서 새 창을 만들면 Edge(WebView2) 엔진이 초기화에 실패해 하얀 빈 창만 뜨는 일이 있어,
+        프로그램을 켤 때 UI 스레드에서 한 번 만들고 그 뒤로는 보이기/숨기기만 한다."""
         import webview
-        w, h = max(320, min(w, 520)), max(200, min(h, 720))
-        if self.alarm is not None:
-            try:
-                self.alarm.resize(w, h)
-                self.alarm.evaluate_js("typeof render === 'function' && render()")
-                bring_to_front(self.alarm)
-                return
-            except Exception:
-                self.alarm = None
-        try:
-            scr = webview.screens[0]
-            x, y = scr.width - w - 24, scr.height - h - 72   # 작업 표시줄 위, 오른쪽 아래
-        except Exception:
-            x = y = None
+        a = webview.create_window("일정 알림", html="<!doctype html><meta charset='utf-8'>", width=400, height=300,
+                                  on_top=True, resizable=True, js_api=AlarmApi(self), focus=True, hidden=True)
+        a.events.shown += lambda: set_window_icon(a, self.static / "icon.ico")
+        a.events.closing += self.on_alarm_closing
+        self.alarm = a
+
+    def load_alarm(self):
+        """서버가 준비되면 알림 창에 알림 화면을 불러 둔다 (숨긴 채)."""
         try:   # 파일이 바뀌면 주소도 바뀌게 (예전 판을 기억해 쓰지 않게)
             ver = int((self.static / "alarm.html").stat().st_mtime)
         except OSError:
             ver = 0
-        a = webview.create_window("일정 알림", f"{URL}/static/alarm.html?app=1&v={ver}", width=w, height=h, x=x, y=y,
-                                  on_top=True, resizable=True, js_api=AlarmApi(self), focus=True)
-        a.events.closed += lambda: setattr(self, "alarm", None) if self.alarm is a else None
-        a.events.shown += lambda: set_window_icon(a, self.static / "icon.ico")
-        self.alarm = a
+        try:
+            self.alarm.load_url(f"{URL}/static/alarm.html?app=1&v={ver}")
+        except Exception as e:
+            logging.info("알림 창을 불러오지 못함: %s", e)
+
+    def on_alarm_closing(self):
+        """알림 창의 X: 없애지 않고 숨긴다 (다음 알림에 다시 쓴다)."""
+        if self.quitting:
+            return True
+        threading.Thread(target=self.close_alarm, daemon=True).start()
+        return False
+
+    def open_alarm(self, w: int, h: int):
+        import webview
+        a = self.alarm
+        if a is None:
+            return
+        w, h = max(320, min(w, 520)), max(200, min(h, 720))
+        try:
+            a.resize(w, h)
+            scr = webview.screens[0]
+            a.move(scr.width - w - 24, scr.height - h - 72)   # 작업 표시줄 위, 오른쪽 아래
+        except Exception:
+            pass
+        try:
+            a.evaluate_js("typeof render === 'function' && render(true)")
+        except Exception as e:
+            logging.info("알림 창을 새로 그리지 못함: %s", e)
+        bring_to_front(a)
 
     def fit_alarm(self, delta: float):
         a = self.alarm
@@ -244,17 +265,20 @@ class Desk:
             pass
 
     def close_alarm(self):
-        a, self.alarm = self.alarm, None
-        if a is not None:
+        if self.alarm is not None:
             try:
-                a.destroy()
+                self.alarm.hide()
             except Exception:
                 pass
 
     # ---------- 창 닫기 → 트레이 ----------
     def on_closing(self):
         if self.quitting or self.tray is None:
-            return True   # 진짜 종료
+            self.quitting = True   # 진짜 종료: 숨겨 둔 알림 창도 같이 닫는다 (남아 있으면 프로그램이 안 꺼짐)
+            a = self.alarm
+            if a is not None:
+                threading.Thread(target=a.destroy, daemon=True).start()
+            return True
         def hide():
             self.win.hide()
             self.set_hidden(True)
@@ -413,12 +437,14 @@ def main():
         if desk.hidden:
             desk.set_hidden(True)
     desk.win.events.loaded += on_loaded
+    desk.make_alarm()
     desk.start_tray()
 
     def go():   # 서버가 준비되면 '여는 중' 화면에서 진짜 화면으로
         ready.wait(90)
         if alive():
             desk.win.load_url(URL)
+            desk.load_alarm()
         else:
             _message("캘린더", f"서버를 켜지 못했습니다. {PORT} 포트를 다른 프로그램이 쓰고 있는지 확인해 주세요."
                              f"\n{box.get('error', '')}\n기록: {log}")
