@@ -201,7 +201,7 @@
     </div>
     <div class="kb-body-head">
       <span>내용</span>
-      <span class="kb-muted">닫으면 자동 저장 · Ctrl+Z 로 되돌리기 · <button type="button" class="text-btn kb-help-btn" id="kb-help-btn" title="마크다운 도움말 (Ctrl+/)">Ctrl+/ 도움말</button></span>
+      <span class="kb-muted">닫으면 자동 저장 · Ctrl+Z 로 되돌리기 · <button type="button" class="text-btn kb-help-btn" id="kb-find-btn" title="내용에서 찾기 (Ctrl+F)">Ctrl+F 찾기</button> · <button type="button" class="text-btn kb-help-btn" id="kb-help-btn" title="마크다운 도움말 (Ctrl+/)">Ctrl+/ 도움말</button></span>
     </div>
     <div class="kb-help" id="kb-help" hidden role="dialog" aria-label="마크다운 도움말">
       <div class="kb-help-head"><span>마크다운 도움말</span><span class="kb-muted">Ctrl+/ 또는 Esc 로 닫기</span></div>
@@ -245,6 +245,13 @@
         </table>
       </div>
       <p class="kb-muted kb-help-foot">편집 중인 줄에서만 기호가 보이고, 다른 줄은 바로 모양으로 보여요. 도구 막대의 체크리스트 버튼은 줄을 - [ ] 로 바꿔요</p>
+    </div>
+    <div class="kb-find" id="kb-find" hidden role="search" aria-label="내용에서 찾기">
+      <input type="text" id="kb-find-q" placeholder="내용에서 찾기" autocomplete="off" aria-label="찾을 글자">
+      <span class="kb-find-count" id="kb-find-n" aria-live="polite"></span>
+      <button type="button" class="icon-btn" id="kb-find-prev" title="이전 (Shift+Enter)" aria-label="이전">▲</button>
+      <button type="button" class="icon-btn" id="kb-find-next" title="다음 (Enter)" aria-label="다음">▼</button>
+      <button type="button" class="icon-btn" id="kb-find-x" title="닫기 (Esc)" aria-label="찾기 닫기"><svg class="ic"><use href="#i-x"/></svg></button>
     </div>
     <textarea name="body" class="kb-body-edit" rows="14" aria-label="내용 (마크다운)"></textarea>
     <p class="err" id="kb-err"></p>
@@ -554,7 +561,7 @@
 <script src="/static/app.js?v=18"></script>
 <script src="https://cdn.jsdelivr.net/npm/easymde@2.18.0/dist/easymde.min.js"></script>
 <script src="/static/livemd.js?v=18"></script>
-<script src="/static/kanban.js?v=18"></script>
+<script src="/static/kanban.js?v=19"></script>
 <script src="/static/backup.js?v=18"></script>
 <script src="/static/hotkey.js?v=19"></script>
 <script src="/static/palette.js?v=1"></script>

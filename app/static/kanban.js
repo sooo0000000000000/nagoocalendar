@@ -1692,6 +1692,7 @@ const KB = {};
     fillCard(c);
   }
   function fillCard(c) {
+    if (typeof findBox !== "undefined" && !findBox.hidden) { findBox.hidden = true; findQ.value = ""; findClear(); }
     cur = c;
     $("#kb-dlg").classList.toggle("is-new", !!c.isNew);
     kf.title.value = c.title;
@@ -2168,14 +2169,59 @@ const KB = {};
   $("#kb-dlg").addEventListener("keydown", (e) => {
     // Ctrl+/ : 마크다운 도움말 열고 닫기
     if ((e.ctrlKey || e.metaKey) && (e.key === "/" || e.code === "Slash")) { e.preventDefault(); e.stopPropagation(); toggleHelp(); return; }
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && (e.key === "f" || e.key === "F")) { e.preventDefault(); e.stopPropagation(); findOpen(); return; }
     if (e.key === "Tab" && !e.ctrlKey && !e.altKey && !e.metaKey) { tabMove(e); return; }
     if (e.key !== "Escape") return;
     e.preventDefault(); e.stopPropagation();
     if (suggest?.isOpen()) { suggest.close(); return; }
+    if (!findBox.hidden) { findClose(); return; }
     const dp = $("#kb-dlg-pop"); if (dp && !dp.hidden) { dp.hidden = true; return; }
     if (!$("#kb-help").hidden) { toggleHelp(false); return; }
     $("#kb-dlg").close();
   }, true);
+  // ---------- 내용에서 찾기 (Ctrl+F) ----------
+  const fd = { marks: [], hits: [], i: -1 };
+  const findBox = $("#kb-find"), findQ = $("#kb-find-q"), findN = $("#kb-find-n");
+  function findClear() { fd.marks.forEach((m) => m.clear()); fd.marks = []; fd.hits = []; fd.i = -1; findN.textContent = ""; }
+  function findGo(step) {
+    const cm = mde?.codemirror; if (!cm || !fd.hits.length) return;
+    if (fd.marks[fd.i]) { const [f, t] = fd.hits[fd.i]; fd.marks[fd.i].clear(); fd.marks[fd.i] = cm.markText(f, t, { className: "cm-find-hit" }); }
+    fd.i = (fd.i + step + fd.hits.length) % fd.hits.length;
+    const [f, t] = fd.hits[fd.i];
+    fd.marks[fd.i].clear(); fd.marks[fd.i] = cm.markText(f, t, { className: "cm-find-cur" });
+    cm.scrollIntoView({ from: f, to: t }, 80);
+    findN.textContent = `${fd.i + 1} / ${fd.hits.length}`;
+  }
+  function findRun(keepIdx = false) {
+    const cm = mde?.codemirror, q = findQ.value, prev = fd.i;
+    findClear();
+    if (!cm || !q) return;
+    const text = cm.getValue().toLowerCase(), needle = q.toLowerCase();
+    for (let p = text.indexOf(needle); p >= 0; p = text.indexOf(needle, p + needle.length)) {
+      const f = cm.posFromIndex(p), t = cm.posFromIndex(p + needle.length);
+      fd.hits.push([f, t]); fd.marks.push(cm.markText(f, t, { className: "cm-find-hit" }));
+    }
+    if (!fd.hits.length) { findN.textContent = "없음"; return; }
+    fd.i = -1; findGo(1);
+    if (keepIdx && prev > 0 && prev < fd.hits.length) { fd.i = prev - 1; findGo(1); }
+  }
+  function findOpen() {
+    if (!mde) return;
+    if (mde.isPreviewActive()) EasyMDE.togglePreview(mde);
+    const sel = mde.codemirror.getSelection();
+    findBox.hidden = false;
+    if (sel && !sel.includes("\n")) findQ.value = sel;
+    findQ.focus(); findQ.select(); findRun();
+  }
+  function findClose() { findBox.hidden = true; findClear(); mde?.codemirror.focus(); }
+  findQ.addEventListener("input", () => findRun());
+  findQ.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); findGo(e.shiftKey ? -1 : 1); }
+  });
+  $("#kb-find-next").onclick = () => findGo(1);
+  $("#kb-find-prev").onclick = () => findGo(-1);
+  $("#kb-find-x").onclick = findClose;
+  $("#kb-find-btn").onclick = findOpen;
   function tabMove(e) {
     if (e.target.closest(".CodeMirror")) return;   // 편집기 안 Tab 은 목록 들여쓰기
     let from = e.target;
