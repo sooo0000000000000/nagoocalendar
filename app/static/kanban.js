@@ -24,6 +24,22 @@ const KB = {};
   let opts = readOpts(boardId, null);
   const isManual = () => !opts.sorts.length;
   let board = null, drag = null, colDrag = null, loading = false;
+  // 메모가 아주 많은 폴더: 표는 처음에 이만큼만 그리고 '더 보기'로 늘린다 (한꺼번에 그리면 화면이 멈춘다)
+  const ROW_STEP = 300;
+  let rowLimit = ROW_STEP;
+  // 속성이 아주 많은 폴더: 보일 속성을 고른 적이 없으면 많이 쓰인 속성 몇 개만 (전부 열로 그리면 멈춘다)
+  const MANY_PROPS = 12;
+  let topPropsCache = { sig: null, keys: [] };
+  function shownProps() {
+    if (opts.showProps) return opts.showProps;
+    if (!board || board.propKeys.length <= MANY_PROPS) return board?.propKeys || [];
+    if (topPropsCache.sig !== board.sig) {
+      const n = new Map();
+      for (const c of board.cards) for (const k in c.props) n.set(k, (n.get(k) || 0) + 1);
+      topPropsCache = { sig: board.sig, keys: board.propKeys.filter((k) => n.has(k)).sort((a, b) => n.get(b) - n.get(a)).slice(0, 6) };
+    }
+    return topPropsCache.keys;
+  }
   const save = () => {
     if (!boardId || boardId === "main") store.set("kanban", opts);
     else store.set("kanbanBoards", { ...store.get("kanbanBoards", {}), [boardId]: opts });
@@ -67,9 +83,12 @@ const KB = {};
       if (!boards.length) await loadBoards();
       loadTree();
       const want = boardId;
-      const b = await kapi("/api/kanban");
+      // 저절로 새로 볼 때(15초마다)는 지금 가진 보드의 지문을 보내, 바뀐 게 없으면 큰 목록을 다시 받지 않는다
+      const same = quiet && board?.sig && board.id === want;
+      const b = await kapi("/api/kanban" + (same ? `?sig=${board.sig}` : ""));
       if (want !== boardId) return;   // 받는 사이 다른 폴더로 바꿨다 → 예전 폴더 것은 버린다
-      const changed = !board || JSON.stringify(b) !== JSON.stringify(board);
+      if (b.unchanged) return;
+      const changed = !board || !b.sig || b.sig !== board.sig || JSON.stringify(b) !== JSON.stringify(board);
       board = b;
       // 칸반에는 '묶지 않음'이 없다 (표 → 칸반으로 바꾼 보드)
       if (!isTable() && opts.groupBy === "none") opts.groupBy = "folder";
@@ -86,7 +105,7 @@ const KB = {};
     await closeCard();
     boardId = id; store.set("kanbanBoard", id);
     opts = readOpts(id, boards.find((b) => b.id === id)?.view);
-    board = null; vault = { vault: "", pages: [] };
+    board = null; vault = { vault: "", pages: [] }; rowLimit = ROW_STEP;
     for (const p of document.querySelectorAll(".kb-pop")) p.hidden = true;
     renderBoards();
     await load();
@@ -368,7 +387,7 @@ const KB = {};
     if (key === "title") return true;
     if (opts.tableHidden) return !opts.tableHidden.includes(key);
     // 아직 표 열을 고른 적이 없으면: 예전 보기 옵션(카드에 보일 속성·태그·날짜)을 따른다
-    if (key.startsWith("prop:")) return (opts.showProps ?? board.propKeys).includes(key.slice(5));
+    if (key.startsWith("prop:")) return shownProps().includes(key.slice(5));
     if (key === "tags") return !!opts.showTags;
     if (key === "tasks") return !!opts.showTasks;
     if (key === "mtime" || key === "ctime") return opts.showDate === key;
@@ -394,26 +413,39 @@ const KB = {};
   function renderTable(host, visible) {
     const fields = tableFields();
     const groups = opts.groupBy === "none" ? ["\u0001"] : columns().filter((k) => !opts.hiddenCols.includes(k));
-    let any = false;
+    let any = false, budget = rowLimit, more = 0;
+    const byGroup = new Map();   // 묶음마다 한 번에 나눠 둔다 (묶음이 천 개 넘는 폴더도 빠르게)
+    for (const c of visible) { const g = groupOf(c); let a = byGroup.get(g); if (!a) byGroup.set(g, (a = [])); a.push(c); }
     for (const key of groups) {
-      const rows = sorted(visible.filter((c) => groupOf(c) === key), key);
-      if (opts.groupBy !== "none" && opts.filter.hideEmpty && !rows.length) continue;
+      const all = sorted(byGroup.get(key) || [], key);
+      if (opts.groupBy !== "none" && opts.filter.hideEmpty && !all.length) continue;
+      if (budget <= 0) { more += all.length; continue; }
+      const rows = all.length > budget ? all.slice(0, budget) : all;
+      more += all.length - rows.length;
       any = true;
       const sec = el("section", "kb-tgroup" + (opts.collapsed.includes(key) ? " collapsed" : ""));
       if (opts.groupBy !== "none") {
         const head = el("button", "kb-tgroup-head"); head.type = "button";
         const color = opts.colColors[key];
         const dot = el("span", "kb-dot" + (color ? "" : " none")); if (color) sec.style.setProperty("--col", color);
-        head.append(el("span", "chev", opts.collapsed.includes(key) ? "▸" : "▾"), dot, el("span", "kb-col-name", colLabel(key)), el("span", "kb-col-count", String(rows.length)));
+        head.append(el("span", "chev", opts.collapsed.includes(key) ? "▸" : "▾"), dot, el("span", "kb-col-name", colLabel(key)), el("span", "kb-col-count", String(all.length)));
         head.title = key || "(분류 없음)";
         head.onclick = () => toggleCollapse(key);
         sec.append(head);
-        if (opts.collapsed.includes(key)) { host.append(sec); continue; }
+        if (opts.collapsed.includes(key)) { more -= all.length - rows.length; host.append(sec); continue; }
       }
+      budget -= rows.length;
       sec.append(renderTableGrid(fields, rows, key));
       host.append(sec);
     }
     if (!any) host.append(el("div", "kb-empty", "조건에 맞는 메모가 없어요"));
+    if (more > 0) {
+      const b = el("button", "btn ghost kb-table-more"); b.type = "button";
+      b.textContent = `${Math.min(more, ROW_STEP)}개 더 보기 (남은 메모 ${more.toLocaleString()}개)`;
+      b.title = "메모가 많아 나눠서 보여 줘요. 검색이나 거르기로 좁히면 바로 찾을 수 있어요";
+      b.onclick = () => { rowLimit += ROW_STEP; render(); };
+      host.append(b);
+    }
   }
   function renderTableGrid(fields, rows, groupKey) {
     const wrap = el("div", "kb-table-wrap");
@@ -804,7 +836,7 @@ const KB = {};
   function renderCard(c) {
     const card = el("article", "kb-card"); card.tabIndex = 0; card.draggable = true; card.dataset.id = c.id;
     card.append(el("div", "kb-card-title", c.title));
-    const keys = (opts.showProps ?? board.propKeys).filter((k) => (typeOf(k) === "checkbox" ? k in c.props : !empty(c.props[k])));
+    const keys = shownProps().filter((k) => (typeOf(k) === "checkbox" ? k in c.props : !empty(c.props[k])));
     if (keys.length) {
       const props = el("div", "kb-props");
       for (const k of keys) props.append(propBadge(c, k));
@@ -1200,10 +1232,10 @@ const KB = {};
     if (!isTable()) pop.append(el("div", "kb-pop-sub", "카드에 보일 속성"));
     const pr = el("div", "kb-chips");
     for (const k of board.propKeys) {
-      const shown = (opts.showProps ?? board.propKeys).includes(k);
+      const shown = shownProps().includes(k);
       const b = el("button", "kb-chip" + (shown ? " on" : ""), k); b.type = "button";
       b.onclick = () => {
-        const cur = new Set(opts.showProps ?? board.propKeys); shown ? cur.delete(k) : cur.add(k);
+        const cur = new Set(shownProps()); shown ? cur.delete(k) : cur.add(k);
         opts.showProps = [...cur]; save(); render(); $("#kb-opt-btn").click();
       };
       pr.append(b);

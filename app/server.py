@@ -1038,9 +1038,13 @@ def files_pick(req: KPick):
 
 
 @app.get("/api/kanban")
-def kanban_board(board: str | None = None):
+def kanban_board(board: str | None = None, sig: str | None = None):
+    """sig: 화면이 가진 보드 지문. 그대로면 목록을 다시 보내지 않는다 (메모가 많은 폴더)."""
     k = kb(board)
-    return run(k.board)
+    bd = run(k.board)
+    if sig and bd.get("sig") == sig:
+        return {"unchanged": True, "sig": sig}
+    return bd
 
 
 @app.get("/api/kanban/card")

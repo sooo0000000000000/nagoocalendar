@@ -6,6 +6,7 @@
 - 고치거나 지우기 전에는 원본을 data/kanban_trash 에 남겨 되돌릴 수 있게 한다.
 - 열 안 카드 순서(직접 정렬)와 보드 폴더 경로는 data/kanban.json 에 둔다.
 """
+import hashlib
 import json
 import os
 import re
@@ -25,6 +26,10 @@ CREATED, MODIFIED = "생성일", "수정일"     # 파일 정보 대신 메모 �
 KEEP_DAYS = 30                           # 백업·휴지통 보관 기간
 IMG_EXT = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp", ".avif"}
 IMG_MAX = 25 * 1024 * 1024               # 이미지 하나 최대 25MB
+# 읽은 카드 기억: (파일 경로, 폴더) → (수정 시각, 크기, 카드). 파일이 그대로면 다시 읽지 않는다
+# (메모가 수천 개인 큰 보관함도 처음 한 번만 오래 걸리고, 그 뒤 새로 고침 · 달력은 바로)
+_CARDS: dict = {}
+_CARDS_MAX = 60000
 
 
 def now_str() -> str:
@@ -209,12 +214,19 @@ class Boards:
             if not bd.get("exists"):
                 continue
             schema, cards = bd.get("schema", {}), bd["cards"]
+            vals = {}   # 속성마다 값 모으기 (카드를 한 번만 훑는다: 속성이 수백 개인 큰 보관함)
+            for c in cards:
+                for key, v in c["props"].items():
+                    if v not in (None, "", []):
+                        vals.setdefault(key, []).append(v)
             keys = []
             for key in bd.get("propKeys", []):
                 t = (schema.get(key) or {}).get("type")
-                vals = [c["props"].get(key) for c in cards if c["props"].get(key) not in (None, "", [])]
-                if t == "date" or (t is None and vals and all(_iso(v) for v in vals)):
+                vs = vals.get(key)
+                if t == "date" or (t is None and vs and all(_iso(v) for v in vs)):
                     keys.append(key)
+            if not keys:
+                continue
             done_folder = next((c["key"] for c in bd["columns"] if re.search(r"완료|done", c["key"], re.I)), None) if b.get("view", "kanban") == "kanban" else None
             for c in cards:
                 for key in keys:
@@ -404,19 +416,26 @@ class Kanban:
         return self.VAULT + p.relative_to(self.vault.resolve()).as_posix()
 
     def pages(self):
-        """보관함 안 모든 메모 (제목 검색·[[링크]] 용). 숨김 폴더(.obsidian, .trash 등)는 뺀다."""
+        """보관함 안 모든 메모 (제목 검색·[[링크]] 용). 숨김 폴더(.obsidian, .trash 등)는 뺀다.
+        파일마다 경로를 풀지(resolve) 않고 폴더 단위로 한 번만 계산한다 (메모가 많으면 그게 대부분의 시간)."""
         base = self.vault
         out = []
         if not base.is_dir():
             return out
+        base = base.resolve()
+        r = self.root.resolve()
         for dirpath, dirnames, filenames in os.walk(base):
             dirnames[:] = [d for d in dirnames if not d.startswith(".")]
+            d = Path(dirpath)
+            rel_dir = d.relative_to(base).as_posix()
+            in_board = r == d or r in d.parents
+            pre = (d.relative_to(r).as_posix() if in_board else self.VAULT + rel_dir) if d != (r if in_board else base) else ("" if in_board else self.VAULT)
+            if pre and not pre.endswith("/"):
+                pre += "/"
             for f in filenames:
                 if f.lower().endswith(".md"):
-                    p = Path(dirpath) / f
-                    rel_dir = Path(dirpath).relative_to(base).as_posix()
-                    out.append({"title": p.stem, "path": (base.name + "/" + ("" if rel_dir == "." else rel_dir + "/")),
-                                "id": self.id_of(p), "inBoard": self.root.resolve() in p.resolve().parents})
+                    out.append({"title": f[:-3], "path": (base.name + "/" + ("" if rel_dir == "." else rel_dir + "/")),
+                                "id": pre + f, "inBoard": in_board})
         return out
 
     def vault_of(self, p: Path):
@@ -447,6 +466,11 @@ class Kanban:
 
     def card(self, path: Path, folder: str, full: bool = False):
         st = path.stat()
+        key, sig = (str(path), folder), (st.st_mtime_ns, st.st_size)
+        if not full:
+            hit = _CARDS.get(key)
+            if hit and hit[0] == sig:
+                return hit[1]
         text = path.read_text(encoding="utf-8", errors="replace")
         props, _, body = split_fm(text)
         tags = props.get("tags") or props.get("tag") or []
@@ -470,6 +494,10 @@ class Kanban:
         if full:
             out["content"] = text
             out["body"] = body
+        else:
+            if len(_CARDS) > _CARDS_MAX:
+                _CARDS.clear()
+            _CARDS[key] = (sig, out)
         return out
 
     def board(self):
@@ -494,7 +522,17 @@ class Kanban:
         return {**info, "root": str(root), "exists": True, "vault": str(vault) if vault else None,
                 "columns": [{"key": c, "name": c or "(분류 없음)", "count": sum(1 for x in cards if x["folder"] == c)} for c in cols],
                 "cards": cards, "order": self.cfg.get("order", {}), "propKeys": keys, "schema": self.cfg.get("schema", {}),
-                "stamp": max([x["mtime"] for x in cards] + [""])}
+                "stamp": max([x["mtime"] for x in cards] + [""]), "sig": self._sig(cols, cards)}
+
+    def _sig(self, cols, cards) -> str:
+        """보드 내용 지문: 15초마다 새로 볼 때 바뀐 게 없으면 큰 목록을 다시 보내지 않는다."""
+        h = hashlib.md5()
+        h.update(json.dumps([self.cfg.get(k) for k in ("name", "view", "open", "order", "schema", "propOrder", "vault")],
+                            ensure_ascii=False, sort_keys=True).encode())
+        h.update("|".join(cols).encode())
+        for c in cards:
+            h.update(f"|{c['id']}|{c['mtime']}|{c['size']}".encode())
+        return h.hexdigest()
 
     def get(self, rel: str):
         p = self._resolve(rel)
