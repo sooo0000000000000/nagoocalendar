@@ -2,6 +2,34 @@
 // 나머지 줄은 체크박스·제목·인용·목록 점·링크로 그려 둔다. CodeMirror 5(EasyMDE 안의 편집기)에 붙인다.
 // 그리고 [[ 를 치면 페이지 제목 검색 목록을 띄워 [[페이지명]] 링크를 넣는다.
 const LiveMD = (() => {
+  // 옵시디언 콜아웃 (> [!important] 제목): 종류 → 색 묶음 · 이름 · 아이콘
+  const SVG = (d) => `<svg class="co-ic" viewBox="0 0 24 24" aria-hidden="true">${d}</svg>`;
+  const CO_FAM = {
+    note: '<path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>',
+    abstract: '<rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2M9 12h6M9 16h6"/>',
+    info: '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/>',
+    todo: '<circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/>',
+    tip: '<path d="M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.4-.5-2-1-3-1.1-2.1-.2-4 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.2.4-2.3 1-3a2.5 2.5 0 0 0 2.5 2.5z"/>',
+    success: '<path d="M20 6 9 17l-5-5"/>',
+    question: '<circle cx="12" cy="12" r="10"/><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3M12 17h.01"/>',
+    warning: '<path d="m21.7 18-8-14a2 2 0 0 0-3.4 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.7-3zM12 9v4M12 17h.01"/>',
+    failure: '<path d="M18 6 6 18M6 6l12 12"/>',
+    danger: '<path d="M13 2 3 14h9l-1 8 10-12h-9z"/>',
+    bug: '<rect x="8" y="6" width="8" height="14" rx="4"/><path d="M12 20v-9M8 13H4M20 13h-4M9 6.5 7 4M15 6.5 17 4M8 17l-3 2M16 17l3 2"/>',
+    example: '<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>',
+    quote: '<path d="M7 7h4v5H6V9a2 2 0 0 1 1-2zM15 7h4v5h-5V9a2 2 0 0 1 1-2zM6 12c0 2.5 1 4 3 5M14 12c0 2.5 1 4 3 5"/>',
+  };
+  const CO_ALIAS = { summary: "abstract", tldr: "abstract", hint: "tip", important: "tip", check: "success", done: "success",
+    help: "question", faq: "question", caution: "warning", attention: "warning", fail: "failure", missing: "failure", error: "danger", cite: "quote" };
+  function callout(type) {
+    const t = String(type || "note").toLowerCase(), fam = CO_FAM[t] ? t : CO_ALIAS[t] || "note";
+    // 제목이 없으면 옵시디언처럼 종류 이름 (Important 처럼 첫 글자만 크게)
+    return { fam, type: t, label: t.charAt(0).toUpperCase() + t.slice(1), icon: SVG(CO_FAM[fam]) };
+  }
+  const CO_HEAD = /^\[!([\w-]+)\]([+-]?)[ \t]*/;
+  const QUOTE = /^([ \t]*)((?:>[ \t]?)+)/;
+  const IMG_SIZE = /^\d+(x\d+)?$/;
+
   function attach(cm, { onLink, onToggle, imgSrc, onFile } = {}) {
     let marks = [], lineCls = [], raf = 0;
     const widget = (tag, cls, text) => { const e = document.createElement(tag); e.className = cls; if (text != null) e.textContent = text; return e; };
@@ -16,7 +44,7 @@ const LiveMD = (() => {
       const use = (a, b) => taken.push([a, b]);
       let m;
       // 이미지: ![[그림.png]] · ![[그림.png|300]] · ![설명](주소)
-      const img = /!\[\[([^\]|\n]+)(?:\|(\d+))?\]\]|!\[([^\]\n]*)\]\(([^)\s]+)\)/g;
+      const img = /!\[\[([^\]|\n]+)(?:\|([^\]\n]*))?\]\]|!\[([^\]\n]*)\]\(([^)\s]+)\)/g;
       while ((m = img.exec(text))) {
         const a = m.index, b = a + m[0].length; if (!free(a, b)) continue;
         const src = m[1] ? m[1].trim() : m[4];
@@ -24,15 +52,15 @@ const LiveMD = (() => {
         use(a, b);
         const im = widget("img", "lp-img"); im.alt = m[3] || src; im.title = `${src} · 눌러서 고치기`;
         im.src = /^https?:/i.test(src) ? src : imgSrc(src);
-        if (m[2]) im.style.width = `${m[2]}px`;
+        if (m[2] && IMG_SIZE.test(m[2].trim())) im.style.width = `${m[2].trim().split("x")[0]}px`;
         // 그림을 누르면 그 줄로 커서를 옮겨 글자로 고칠 수 있게
         im.addEventListener("mousedown", (e) => { e.preventDefault(); e.stopPropagation(); cm.focus(); cm.setCursor({ line: i, ch: b }); });
         const mk = cm.markText({ line: i, ch: a }, { line: i, ch: b }, { replacedWith: im, handleMouseEvents: false });
         marks.push(mk);
         im.onload = () => mk.changed();   // 그림 크기가 정해지면 줄 높이 다시 재기
       }
-      // [[페이지|별칭]] / [[페이지]]
-      const wiki = /\[\[([^\]|\n]+)(?:\|([^\]\n]+))?\]\]/g;
+      // [[페이지|별칭]] / [[페이지]]  (그림이 아닌 첨부 ![[보고서.hwp]] 도 파일 링크로)
+      const wiki = /!?\[\[([^\]|\n]+)(?:\|([^\]\n]+))?\]\]/g;
       while ((m = wiki.exec(text))) {
         const a = m.index, b = a + m[0].length; if (!free(a, b)) continue; use(a, b);
         const target = m[1].trim();
@@ -97,15 +125,42 @@ const LiveMD = (() => {
         const active = new Set();
         for (const s of sels) for (let l = Math.min(s.anchor.line, s.head.line); l <= Math.max(s.anchor.line, s.head.line); l++) active.add(l);
         const focused = cm.hasFocus();
-        let fence = false;
+        let fence = false, co = null, inQuote = false;
         for (let i = 0; i < cm.lineCount(); i++) {
-          const text = cm.getLine(i);
-          if (/^\s*```/.test(text)) { fence = !fence; addCls(i, "lp-fence"); continue; }
+          let text = cm.getLine(i);
+          if (/^\s*```/.test(text)) { fence = !fence; addCls(i, "lp-fence"); inQuote = false; continue; }
           if (fence) { addCls(i, "lp-codeblock"); continue; }
+          // 인용 · 콜아웃: 이어진 > 줄을 한 덩어리로 칠한다 (편집 중인 줄도 색은 그대로)
+          const q = text.match(QUOTE);
+          let p = 0, head = null;
+          if (q) {
+            head = text.slice(q[0].length).match(CO_HEAD);
+            if (head) co = callout(head[1]); else if (!inQuote) co = null;
+            const lvl = Math.min(4, Math.floor(q[1].replace(/\t/g, "    ").length / 4));
+            let cls = co ? `lp-co lp-co-${co.fam}${head ? " lp-co-head" : ""}` : "lp-quote";
+            if (co && !(i + 1 < cm.lineCount() && QUOTE.test(cm.getLine(i + 1)))) cls += " lp-co-end";
+            addCls(i, cls + (lvl ? ` lp-qi${lvl}` : ""));
+            p = q[0].length;
+          }
+          inQuote = !!q;
           if (focused && active.has(i)) continue;   // 편집 중인 줄은 기호 그대로
           let m;
-          if ((m = text.match(/^(#{1,6})\s+/))) { hide(i, 0, m[0].length); addCls(i, `lp-h lp-h${m[1].length}`); inline(i, text); continue; }
-          if ((m = text.match(/^(\s*)[-*+]\s+\[( |x|X)\]\s?/))) {
+          if (q) {
+            hide(i, 0, p);
+            if (head) {
+              const a = p, b = p + head[0].length, rest = text.slice(b).trim();
+              const w = widget("span", "lp-co-title"); w.innerHTML = co.icon;
+              if (!rest) w.append(co.label);
+              replace(i, a, b, w);
+              if (rest) styleRange(i, b, text.length, "lp-co-title-text");
+              p = b;
+            }
+            text = " ".repeat(p) + text.slice(p);   // 앞 기호는 아래 규칙이 건드리지 않게 (글자 위치는 그대로)
+            if (head) { inline(i, text); continue; }
+          }
+          const body = text.slice(p);
+          if ((m = body.match(/^(#{1,6})\s+/))) { hide(i, p, p + m[0].length); addCls(i, `lp-h lp-h${m[1].length}`); inline(i, text); continue; }
+          if ((m = body.match(/^(\s*)[-*+]\s+\[( |x|X)\]\s?/))) {
             const on = m[2].trim() !== "";
             const box = document.createElement("input"); box.type = "checkbox"; box.className = "lp-check"; box.checked = on;
             box.addEventListener("mousedown", (e) => {
@@ -114,15 +169,14 @@ const LiveMD = (() => {
               if (idx >= 0) cm.replaceRange(on ? "[ ]" : "[x]", { line: i, ch: idx }, { line: i, ch: idx + 3 }, "+lp-toggle");
               onToggle?.();
             });
-            replace(i, m[1].length, m[0].length, box);
+            replace(i, p + m[1].length, p + m[0].length, box);
             if (on) addCls(i, "lp-done");
             addCls(i, "lp-task");
             inline(i, text);
             continue;
           }
-          if ((m = text.match(/^(\s*)([-*+])\s+/))) { replace(i, m[1].length, m[0].length, widget("span", "lp-bullet", "•")); addCls(i, "lp-li"); inline(i, text); continue; }
-          if ((m = text.match(/^>\s?/))) { hide(i, 0, m[0].length); addCls(i, "lp-quote"); inline(i, text); continue; }
-          if (/^\s*(-{3,}|\*{3,}|_{3,})\s*$/.test(text)) { replace(i, 0, text.length, widget("span", "lp-hr")); continue; }
+          if ((m = body.match(/^(\s*)([-*+])\s+/))) { replace(i, p + m[1].length, p + m[0].length, widget("span", "lp-bullet", "•")); addCls(i, "lp-li"); inline(i, text); continue; }
+          if (!q && /^\s*(-{3,}|\*{3,}|_{3,})\s*$/.test(text)) { replace(i, 0, text.length, widget("span", "lp-hr")); continue; }
           inline(i, text);
         }
       });
@@ -198,5 +252,5 @@ const LiveMD = (() => {
     return { isOpen: () => open, close };
   }
 
-  return { attach, wikiSuggest };
+  return { attach, wikiSuggest, callout, CO_HEAD, QUOTE, IMG_SIZE };
 })();

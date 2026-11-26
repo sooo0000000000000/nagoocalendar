@@ -1909,7 +1909,7 @@ const KB = {};
   function dlgPop() {
     let p = $("#kb-dlg-pop");
     if (!p) { p = el("div", "kb-pop kb-dlg-pop"); p.id = "kb-dlg-pop"; p.hidden = true; $("#kb-dlg").append(p); }
-    p.innerHTML = ""; return p;
+    p.className = "kb-pop kb-dlg-pop"; p.innerHTML = ""; return p;
   }
   $("#kb-dlg").addEventListener("click", (e) => { if (!e.composedPath().some((n) => n.id === "kb-dlg-pop")) { const p = $("#kb-dlg-pop"); if (p) p.hidden = true; } });
   function openTypeMenu(anchor, r) {
@@ -2046,6 +2046,87 @@ const KB = {};
   let mde = null, suggest = null, savePromise = Promise.resolve();
   let vault = { vault: "", pages: [] };
   async function loadPages() { try { vault = await kapi("/api/kanban/pages"); } catch {} return vault; }
+  // ---------- 형광펜 (==글자==) ----------
+  function toggleMark(ed, mk = "==") {
+    const cm = ed.codemirror, from = cm.getCursor("from"), to = cm.getCursor("to"), sel = cm.getSelection(), k = mk.length;
+    const before = cm.getRange({ line: from.line, ch: Math.max(0, from.ch - k) }, from), after = cm.getRange(to, { line: to.line, ch: to.ch + k });
+    if (sel.length > 2 * k && sel.startsWith(mk) && sel.endsWith(mk)) cm.replaceSelection(sel.slice(k, -k), "around");
+    else if (before === mk && after === mk) cm.operation(() => {
+      cm.replaceRange("", to, { line: to.line, ch: to.ch + k });
+      cm.replaceRange("", { line: from.line, ch: from.ch - k }, from);
+    });
+    else if (!sel) { cm.replaceSelection(mk + mk); const c = cm.getCursor(); cm.setCursor({ line: c.line, ch: c.ch - k }); }
+    else { cm.replaceSelection(mk + sel + mk); cm.setSelection({ line: from.line, ch: from.ch + k }, from.line === to.line ? { line: to.line, ch: to.ch + k } : to); }
+    cm.focus();
+  }
+  // ---------- 콜아웃 (> [!important]) : 넣기 · 종류 바꾸기 · 접기 · 풀기 ----------
+  const CO_TYPES = [["note", "노트"], ["info", "정보"], ["important", "중요"], ["tip", "팁"], ["success", "완료"], ["question", "질문"],
+    ["warning", "주의"], ["danger", "위험"], ["bug", "버그"], ["example", "예시"], ["quote", "인용"], ["abstract", "요약"], ["todo", "할 일"]];
+  // 커서가 있는 인용 덩어리 (이어진 > 줄). 첫 줄이 [!종류] 면 콜아웃
+  function quoteBlockAt(cm) {
+    const { QUOTE, CO_HEAD } = LiveMD, isQ = (l) => QUOTE.test(cm.getLine(l));
+    const isHead = (l) => { const q = cm.getLine(l).match(QUOTE); return !!q && CO_HEAD.test(cm.getLine(l).slice(q[0].length)); };
+    const c = cm.getCursor().line; if (!isQ(c)) return null;
+    let a = c; while (!isHead(a) && a > 0 && isQ(a - 1)) a--;
+    let b = c; while (b + 1 < cm.lineCount() && isQ(b + 1) && !isHead(b + 1)) b++;
+    const t = cm.getLine(a), q = t.match(QUOTE), hd = t.slice(q[0].length).match(CO_HEAD);
+    return { a, b, q, hd, hdAt: q[0].length };
+  }
+  function calloutMenu(ed) {
+    const cm = ed.codemirror, blk = quoteBlockAt(cm), pop = dlgPop();
+    const curType = blk?.hd ? blk.hd[1].toLowerCase() : null;
+    pop.classList.add("kb-co-pop");
+    pop.append(el("div", "kb-pop-sub", blk?.hd ? "콜아웃 종류 바꾸기" : "콜아웃 넣기"));
+    const grid = el("div", "kb-co-grid");
+    for (const [type, ko] of CO_TYPES) {
+      const c = LiveMD.callout(type), b = el("button", `kb-pop-item kb-co-item co-${c.fam}` + (type === curType ? " on" : "")); b.type = "button";
+      b.innerHTML = c.icon; b.append(el("span", null, ko));
+      b.title = `[!${type}]`;
+      b.onclick = () => { pop.hidden = true; setCallout(cm, type); };
+      grid.append(b);
+    }
+    pop.append(grid);
+    if (blk?.hd) {
+      const fold = el("button", "kb-pop-item", blk.hd[2] === "-" ? "처음부터 펼쳐 두기" : "처음엔 접어 두기 (제목만 보이게)"); fold.type = "button";
+      fold.onclick = () => { pop.hidden = true; editHead(cm, blk, (hd) => `[!${hd[1]}]${hd[2] === "-" ? "" : "-"} `); };
+      const un = el("button", "kb-pop-item", "콜아웃 풀기 (보통 글로)"); un.type = "button";
+      un.onclick = () => { pop.hidden = true; unCallout(cm, blk); };
+      pop.append(fold, un);
+    }
+    pop.append(el("p", "hint", "제목은 [!종류] 뒤에 쓰면 돼요. 내용은 > 로 시작하는 줄이에요"));
+    placePop(pop, ed.toolbarElements?.callout || cm.getWrapperElement(), true);
+  }
+  function editHead(cm, blk, fn) {
+    const t = cm.getLine(blk.a), rest = t.slice(blk.hdAt + blk.hd[0].length);
+    cm.replaceRange(rest ? fn(blk.hd) + rest : fn(blk.hd).trimEnd(), { line: blk.a, ch: blk.hdAt }, { line: blk.a, ch: t.length });
+    cm.focus();
+  }
+  function setCallout(cm, type) {
+    const blk = quoteBlockAt(cm);
+    if (blk?.hd) { editHead(cm, blk, (hd) => `[!${type}]${hd[2]} `); return; }
+    if (blk) {   // 그냥 인용 → 맨 위에 [!종류] 줄을 얹는다
+      cm.replaceRange(`${blk.q[1]}> [!${type}]\n`, { line: blk.a, ch: 0 });
+      cm.setCursor({ line: blk.a, ch: cm.getLine(blk.a).length }); cm.focus(); return;
+    }
+    // 고른 줄들을 콜아웃으로 감싼다 (들여쓰기는 첫 줄에 맞춘다)
+    const from = cm.getCursor("from").line, to = cm.getCursor("to").line, lines = [];
+    for (let l = from; l <= to; l++) lines.push(cm.getLine(l));
+    const filled = lines.filter((x) => x.trim()), ind = filled.length ? Math.min(...filled.map((x) => x.length - x.trimStart().length)) : 0, pad = " ".repeat(ind);
+    const body = filled.length ? lines.map((x) => (x.trim() ? `${pad}> ${x.slice(ind)}` : `${pad}>`)) : [`${pad}> `];
+    cm.replaceRange([`${pad}> [!${type}]`, ...body].join("\n"), { line: from, ch: 0 }, { line: to, ch: cm.getLine(to).length });
+    const last = from + body.length; cm.setCursor({ line: last, ch: cm.getLine(last).length }); cm.focus();
+  }
+  function unCallout(cm, blk) {
+    const out = [];
+    for (let l = blk.a; l <= blk.b; l++) {
+      const t = cm.getLine(l);
+      if (l === blk.a) { const title = t.slice(blk.hdAt + blk.hd[0].length).trim(); if (title) out.push(`${blk.q[1]}**${title}**`); continue; }
+      out.push(t.replace(/^([ \t]*)> ?/, "$1"));
+    }
+    cm.replaceRange(out.join("\n"), { line: blk.a, ch: 0 }, { line: blk.b, ch: cm.getLine(blk.b).length });
+    if (!out.length) cm.replaceRange("", { line: blk.a, ch: 0 }, { line: blk.a + 1, ch: 0 });
+    cm.setCursor({ line: blk.a, ch: 0 }); cm.focus();
+  }
   function editor() {
     if (mde || typeof EasyMDE === "undefined") return mde;
     const toggleTask = (ed) => {
@@ -2069,11 +2150,13 @@ const KB = {};
         { name: "bold", action: EasyMDE.toggleBold, title: "굵게 (Ctrl+B)", icon: ico('<path d="M7 5h6a3.5 3.5 0 0 1 0 7H7zM7 12h7a3.5 3.5 0 0 1 0 7H7z"/>') },
         { name: "italic", action: EasyMDE.toggleItalic, title: "기울임 (Ctrl+I)", icon: ico('<path d="M15 4h-5M14 20H9M14 4l-4 16"/>') },
         { name: "strike", action: EasyMDE.toggleStrikethrough, title: "취소선", icon: ico('<path d="M5 12h14M16 6.5A4 4 0 0 0 12 5c-2.5 0-4 1.3-4 3s1.5 2.5 4 3M8 17.5A4 4 0 0 0 12 19c2.5 0 4-1.3 4-3"/>') },
+        { name: "highlight", action: (ed) => toggleMark(ed), title: "형광펜 (==글자==, Ctrl+Shift+H)", icon: ico('<path d="m9 11-6 6v3h9l3-3"/><path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4"/>') },
         "|",
         { name: "checklist", action: toggleTask, title: "체크리스트 (- [ ])", icon: ico('<rect x="4" y="4" width="16" height="16" rx="3"/><path d="m8.5 12 2.5 2.5 4.5-5"/>') },
         { name: "unordered-list", action: EasyMDE.toggleUnorderedList, title: "글머리 목록", icon: ico('<path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4.5" cy="6" r="1"/><circle cx="4.5" cy="12" r="1"/><circle cx="4.5" cy="18" r="1"/>') },
         { name: "ordered-list", action: EasyMDE.toggleOrderedList, title: "번호 목록", icon: ico('<path d="M10 6h10M10 12h10M10 18h10M4 5h1v4M4 9h2M4 15h2l-2 3h2"/>') },
         { name: "quote", action: EasyMDE.toggleBlockquote, title: "인용", icon: ico('<path d="M7 7h4v5H6V9a2 2 0 0 1 1-2zM15 7h4v5h-5V9a2 2 0 0 1 1-2zM6 12c0 2.5 1 4 3 5M14 12c0 2.5 1 4 3 5"/>') },
+        { name: "callout", action: (ed) => calloutMenu(ed), title: "콜아웃 (중요·노트·주의 상자) 넣기 · 종류 바꾸기", icon: ico('<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M7 4v16M11 9h6M11 13h4"/>') },
         { name: "code", action: EasyMDE.toggleCodeBlock, title: "코드", icon: ico('<path d="m8 8-4 4 4 4M16 8l4 4-4 4"/>') },
         { name: "image", action: () => pickImages(), title: "이미지 넣기 (붙여넣기·끌어 놓기도 돼요)", icon: ico('<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="m21 16-5-5-9 9"/>') },
         { name: "file-link", action: () => pickFileLinks(), title: "PC 파일 링크 넣기 (한글·엑셀 등, 누르면 바로 열려요)", icon: ico('<path d="m21.4 11.1-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/>') },
@@ -2084,6 +2167,7 @@ const KB = {};
       ],
     });
     // 실시간 미리보기: 커서 줄만 기호, 나머지는 그려서 보여 준다
+    mde.codemirror.addKeyMap({ "Shift-Ctrl-H": () => toggleMark(mde) });
     LiveMD.attach(mde.codemirror, { onLink: (t) => openByTitle(t), imgSrc: (n) => imgUrl(n, cur?.folder), onFile: (f, reveal) => openFile(f, cur?.folder, reveal) });
     // 이미지 붙여넣기 · 끌어 놓기 → 옵시디언 첨부 위치에 저장하고 ![[이름]] 넣기
     const imgFiles = (dt) => [...(dt?.files || [])].filter((f) => f.type.startsWith("image/"));
@@ -2180,12 +2264,11 @@ const KB = {};
   const IMG_RE = /\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i;
   function inline(s) {
     return esc(s)
-      .replace(/!\[\[([^\]|]+)(?:\|(\d+))?\]\]/g, (m, n, w) => IMG_RE.test(n.trim()) ? `<img class="kb-img" src="${esc(imgUrl(n.trim().replace(/&amp;/g, "&"), mdFolder))}" alt="${n}"${w ? ` style="width:${w}px"` : ""}>` : m)
+      .replace(/!\[\[([^\]|]+)(?:\|([^\]]*))?\]\]/g, (m, n, w) => IMG_RE.test(n.trim()) ? `<img class="kb-img" src="${esc(imgUrl(n.trim().replace(/&amp;/g, "&"), mdFolder))}" alt="${n}"${w && LiveMD.IMG_SIZE.test(w.trim()) ? ` style="width:${w.trim().split("x")[0]}px"` : ""}>` : m.slice(1))
       .replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (m, alt, u) => /^https?:/i.test(u) || IMG_RE.test(u) ? `<img class="kb-img" src="${/^https?:/i.test(u) ? u : esc(imgUrl(u.replace(/&amp;/g, "&"), mdFolder))}" alt="${alt}">` : m)
       .replace(/`([^`]+)`/g, "<code>$1</code>")
       .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>").replace(/__([^_]+)__/g, "<strong>$1</strong>")
       .replace(/(^|[^*])\*([^*]+)\*/g, "$1<em>$2</em>").replace(/~~([^~]+)~~/g, "<del>$1</del>").replace(/==([^=]+)==/g, "<mark>$1</mark>")
-      .replace(/!\[\[([^\]]+)\]\]/g, '<span class="kb-muted">[첨부: $1]</span>')
       .replace(/\[([^\]]+)\]\((file:[^)\s]+)\)/g, '<a class="kb-file" href="#" data-path="$2" title="열기 · Shift+클릭: 폴더에서 보기">$1</a>')
       .replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (m, t, label) => (/\.[A-Za-z0-9]{1,8}$/.test(t.trim()) && !/\.md$/i.test(t.trim())
         ? `<a class="kb-file" href="#" data-name="${t.trim()}" title="열기 · Shift+클릭: 폴더에서 보기">${label || t}</a>`
@@ -2194,32 +2277,85 @@ const KB = {};
       .replace(/(^|\s)(https?:\/\/[^\s<]+)/g, '$1<a href="$2" target="_blank" rel="noopener">$2</a>')
       .replace(/(^|\s)#([0-9A-Za-z가-힣_\-/]*[A-Za-z가-힣_\-/][0-9A-Za-z가-힣_\-/]*)/g, '$1<span class="kb-tag">#$2</span>');
   }
+  // 마크다운 → HTML. 옵시디언·노션에서 내보낸 메모처럼 목록 안에 들여 쓴 인용·콜아웃·표·그림도 그린다.
+  // 줄마다 원래 줄 번호(n)를 들고 다녀서, 어디에 있든 체크리스트를 누르면 그 줄이 바뀐다.
   function mdToHtml(md, folder) {
     mdFolder = folder === undefined ? (cur?.folder ?? null) : folder;
-    const lines = md.split("\n"), out = [];
-    let list = null, code = false, codeBuf = [];
-    const close = () => { if (list) { out.push(`</${list}>`); list = null; } };
-    lines.forEach((ln, i) => {
-      if (/^```/.test(ln)) { if (code) { out.push(`<pre><code>${esc(codeBuf.join("\n"))}</code></pre>`); codeBuf = []; code = false; } else { close(); code = true; } return; }
-      if (code) { codeBuf.push(ln); return; }
+    return mdBlocks(md.replace(/\r/g, "").split("\n").map((s, n) => ({ s: s.replace(/\t/g, "    "), n })));
+  }
+  const indentOf = (s) => s.length - s.trimStart().length;
+  const LIST_RE = /^( *)([-*+]|\d+[.)])\s+(.*)$/;
+  const isOl = (mk) => /\d/.test(mk);
+  const dedent = (L) => { const k = Math.min(...L.filter((x) => x.s.trim()).map((x) => indentOf(x.s))); return L.map((x) => ({ s: x.s.slice(Math.min(k, indentOf(x.s))), n: x.n })); };
+  function mdBlocks(L) {
+    const out = []; let i = 0, gap = false;
+    const emit = (h) => { if (gap && out.length) out.push('<div class="kb-gap"></div>'); gap = false; out.push(h); };
+    while (i < L.length) {
+      const s = L[i].s, t = s.trim();
+      if (!t) { gap = true; i++; continue; }
       let m;
-      if ((m = ln.match(/^(#{1,6})\s+(.*)/))) { close(); out.push(`<h${Math.min(m[1].length + 2, 6)}>${inline(m[2])}</h${Math.min(m[1].length + 2, 6)}>`); return; }
-      if ((m = ln.match(/^\s*[-*+]\s+\[( |x|X)\]\s*(.*)/))) {
-        if (list !== "ul") { close(); out.push('<ul class="kb-tasklist">'); list = "ul"; }
-        const on = m[1].trim() !== "";
-        out.push(`<li class="${on ? "done" : ""}"><label><input type="checkbox" class="box" data-line="${i}" ${on ? "checked" : ""}><span>${inline(m[2])}</span></label></li>`); return;
+      if (/^```/.test(t)) {
+        const ind = indentOf(s), buf = []; i++;
+        while (i < L.length && !/^```/.test(L[i].s.trim())) { buf.push(L[i].s.slice(Math.min(ind, indentOf(L[i].s)))); i++; }
+        i++; emit(`<pre><code>${esc(buf.join("\n"))}</code></pre>`); continue;
       }
-      if ((m = ln.match(/^\s*[-*+]\s+(.*)/))) { if (list !== "ul") { close(); out.push("<ul>"); list = "ul"; } out.push(`<li>${inline(m[1])}</li>`); return; }
-      if ((m = ln.match(/^\s*\d+[.)]\s+(.*)/))) { if (list !== "ol") { close(); out.push("<ol>"); list = "ol"; } out.push(`<li>${inline(m[1])}</li>`); return; }
-      close();
-      if ((m = ln.match(/^>\s?(.*)/))) { out.push(`<blockquote>${inline(m[1])}</blockquote>`); return; }
-      if (/^\s*(-{3,}|\*{3,})\s*$/.test(ln)) { out.push("<hr>"); return; }
-      if (!ln.trim()) { out.push('<div class="kb-gap"></div>'); return; }
-      out.push(`<p>${inline(ln)}</p>`);
-    });
-    close();
-    if (code) out.push(`<pre><code>${esc(codeBuf.join("\n"))}</code></pre>`);
+      if (t.startsWith(">")) {
+        const inner = [];
+        while (i < L.length && L[i].s.trimStart().startsWith(">")) { inner.push({ s: L[i].s.trimStart().replace(/^> ?/, ""), n: L[i].n }); i++; }
+        emit(mdQuote(inner)); continue;
+      }
+      if ((m = t.match(/^(#{1,6})\s+(.*)/))) { const h = Math.min(m[1].length + 2, 6); emit(`<h${h}>${inline(m[2])}</h${h}>`); i++; continue; }
+      if (/^(-{3,}|\*{3,}|_{3,})$/.test(t)) { emit("<hr>"); i++; continue; }
+      if (LIST_RE.test(s)) { const r = mdList(L, i); emit(r.html); i = r.i; continue; }
+      if (t.startsWith("|") && i + 1 < L.length && /^\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?$/.test(L[i + 1].s.trim())) {
+        const rows = [];
+        while (i < L.length && L[i].s.trim().startsWith("|")) rows.push(L[i++].s.trim());
+        emit(mdTable(rows)); continue;
+      }
+      emit(`<p>${inline(t)}</p>`); i++;
+    }
     return out.join("");
+  }
+  function mdList(L, i) {
+    const first = L[i].s.match(LIST_RE), ind = first[1].length, ol = isOl(first[2]), items = [];
+    while (i < L.length) {
+      const m = L[i].s.match(LIST_RE);
+      if (!m || m[1].length !== ind || isOl(m[2]) !== ol) break;
+      const head = L[i++], kids = [];
+      while (i < L.length && (!L[i].s.trim() || indentOf(L[i].s) > ind)) kids.push(L[i++]);
+      while (kids.length && !kids[kids.length - 1].s.trim()) { kids.pop(); i--; }
+      items.push({ m, head, kids });
+      let j = i; while (j < L.length && !L[j].s.trim()) j++;   // 빈 줄을 건너 같은 목록이 이어지면 계속
+      const nm = j < L.length && L[j].s.match(LIST_RE);
+      if (nm && nm[1].length === ind && isOl(nm[2]) === ol) i = j; else break;
+    }
+    const allTask = items.every((it) => /^\[( |x|X)\]/.test(it.m[3]));
+    const start = ol ? parseInt(first[2], 10) : 1, tag = ol ? "ol" : "ul";
+    let h = `<${tag}${start !== 1 ? ` start="${start}"` : ""}${allTask ? ' class="kb-tasklist"' : ""}>`;
+    for (const { m, head, kids } of items) {
+      const sub = kids.length ? mdBlocks(dedent(kids)) : "", tk = m[3].match(/^\[( |x|X)\]\s*(.*)/);
+      if (tk) {
+        const on = tk[1].trim() !== "";
+        h += `<li class="kb-task${on ? " done" : ""}"><label><input type="checkbox" class="box" data-line="${head.n}" ${on ? "checked" : ""}><span>${inline(tk[2])}</span></label>${sub}</li>`;
+      } else h += `<li>${inline(m[3])}${sub}</li>`;
+    }
+    return { html: h + `</${tag}>`, i };
+  }
+  function mdQuote(inner) {
+    const hd = inner[0].s.match(LiveMD.CO_HEAD);
+    if (!hd) return `<blockquote>${mdBlocks(inner)}</blockquote>`;
+    const c = LiveMD.callout(hd[1]), rest = inner[0].s.slice(hd[0].length).trim();
+    const title = `${c.icon}<span>${rest ? inline(rest) : esc(c.label)}</span>`;
+    const body = mdBlocks(inner.slice(1)), bodyHtml = body ? `<div class="co-body">${body}</div>` : "";
+    if (hd[2]) return `<details class="co co-${c.fam}"${hd[2] === "+" ? " open" : ""}><summary class="co-title">${title}</summary>${bodyHtml}</details>`;
+    return `<div class="co co-${c.fam}"><div class="co-title">${title}</div>${bodyHtml}</div>`;
+  }
+  function mdTable(rows) {
+    const cells = (r) => r.replace(/^\|/, "").replace(/\|$/, "").split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, "|"));
+    const al = cells(rows[1]).map((c) => (/^:-+:$/.test(c) ? "center" : /-:$/.test(c) ? "right" : ""));
+    const td = (tg, c, k) => `<${tg}${al[k] ? ` style="text-align:${al[k]}"` : ""}>${inline(c)}</${tg}>`;
+    return `<div class="kb-mdt-wrap"><table class="kb-mdt"><thead><tr>${cells(rows[0]).map((c, k) => td("th", c, k)).join("")}</tr></thead><tbody>${
+      rows.slice(2).map((r) => `<tr>${cells(r).map((c, k) => td("td", c, k)).join("")}</tr>`).join("")}</tbody></table></div>`;
   }
 
   const kbDirty = () => cur && snapshot() !== curOrig;
