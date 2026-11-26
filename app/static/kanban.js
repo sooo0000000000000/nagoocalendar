@@ -27,6 +27,16 @@ const KB = {};
   // 메모가 아주 많은 폴더: 표는 처음에 이만큼만 그리고 '더 보기'로 늘린다 (한꺼번에 그리면 화면이 멈춘다)
   const ROW_STEP = 300;
   let rowLimit = ROW_STEP;
+  // 칸반 열 · 메모 하위 페이지도 같은 식으로: 처음 몇 개만, '더 보기'로 늘린다
+  const CARD_STEP = 100, ITEM_STEP = 200;
+  let colLimits = {}, memoLimit = ITEM_STEP;
+  function moreBtn(cls, shown, total, step, onMore) {
+    const b = el("button", "btn ghost small kb-more " + cls); b.type = "button";
+    b.textContent = `${Math.min(total - shown, step).toLocaleString()}개 더 보기 (남은 ${(total - shown).toLocaleString()}개)`;
+    b.title = "메모가 많아 나눠서 보여 줘요. 검색이나 거르기로 좁히면 바로 찾을 수 있어요";
+    b.onclick = (e) => { e.stopPropagation(); onMore(); };
+    return b;
+  }
   // 속성이 아주 많은 폴더: 보일 속성을 고른 적이 없으면 많이 쓰인 속성 몇 개만 (전부 열로 그리면 멈춘다)
   const MANY_PROPS = 12;
   let topPropsCache = { sig: null, keys: [] };
@@ -105,7 +115,7 @@ const KB = {};
     await closeCard();
     boardId = id; store.set("kanbanBoard", id);
     opts = readOpts(id, boards.find((b) => b.id === id)?.view);
-    board = null; vault = { vault: "", pages: [] }; rowLimit = ROW_STEP;
+    board = null; vault = { vault: "", pages: [] }; rowLimit = ROW_STEP; colLimits = {}; memoLimit = ITEM_STEP;
     for (const p of document.querySelectorAll(".kb-pop")) p.hidden = true;
     renderBoards();
     await load();
@@ -791,7 +801,11 @@ const KB = {};
       return col;
     }
     const body = el("div", "kb-col-body");
-    for (const c of cards) body.append(renderCard(c));
+    const lim = colLimits[key] || CARD_STEP;
+    for (const c of cards.length > lim ? cards.slice(0, lim) : cards) body.append(renderCard(c));
+    // 안 그린 카드: 직접 정렬로 끌어 놓을 때 순서를 잃지 않게 뒤에 붙인다
+    body._rest = cards.length > lim ? cards.slice(lim).map((c) => c.id) : [];
+    if (cards.length > lim) body.append(moreBtn("kb-col-more", lim, cards.length, CARD_STEP, () => { colLimits[key] = lim + CARD_STEP; render(); }));
     if (!cards.length) body.append(el("div", "kb-col-empty", opts.filter.q || activeFilterCount() ? "조건에 맞는 카드 없음" : "비어 있음"));
     dropTarget(body, key, body);
     col.append(body);
@@ -904,7 +918,7 @@ const KB = {};
       if (opts.groupBy === "folder") {
         if (key === d.from) {
           if (!isManual()) { toast("직접 정렬일 때만 카드 순서를 바꿀 수 있어요 · 정렬에서 '직접 정렬로'를 눌러 주세요"); return; }
-          const ids = [...body.querySelectorAll(".kb-card")].map((x) => x.dataset.id).filter((x) => x !== d.id);
+          const ids = [...body.querySelectorAll(".kb-card"), ...(body._rest || []).map((id) => ({ dataset: { id } }))].map((x) => x.dataset.id).filter((x) => x !== d.id);
           ids.splice(idx, 0, d.id);
           board.order[key] = ids; render();
           await kapi("/api/kanban/order", { method: "POST", body: JSON.stringify({ folder: key, ids }) });
@@ -1558,7 +1572,7 @@ const KB = {};
     const base = folder ? folder.split("/").pop() : rootName(boardId);
     return (folder ? folder + "/" : "") + base + ".md";
   }
-  function memoGo(path) { opts.filter.folder = path; save(); render(); renderTree(); $("#kb-board").scrollTop = 0; }
+  function memoGo(path) { opts.filter.folder = path; memoLimit = ITEM_STEP; save(); render(); renderTree(); $("#kb-board").scrollTop = 0; }
   function renderMemo(host) {
     const folder = opts.filter.folder || "";
     const b = boards.find((x) => x.id === boardId);
@@ -1618,15 +1632,25 @@ const KB = {};
     sh.append(addP, addF);
     sec.append(sh);
     const grid = el("div", "kb-memo-grid");
-    for (const k of subs) {
-      const n = board.cards.filter((c) => c.folder === k || c.folder.startsWith(k + "/")).length;
+    // 하위 폴더마다 메모 수: 카드를 한 번만 훑어 센다 (메모가 수천 개인 폴더)
+    const counts = new Map(), pre = folder ? folder + "/" : "";
+    for (const c of board.cards) {
+      if (!c.folder || (pre && !c.folder.startsWith(pre))) continue;
+      const rest = c.folder.slice(pre.length), top = pre + rest.split("/")[0];
+      counts.set(top, (counts.get(top) || 0) + 1);
+    }
+    let left = memoLimit;
+    const shownSubs = subs.slice(0, left); left -= shownSubs.length;
+    const shownPages = left > 0 ? pages.slice(0, left) : [];
+    for (const k of shownSubs) {
+      const n = counts.get(k) || 0;
       const it = el("button", "kb-memo-item folder"); it.type = "button";
       const g = el("span", "g"); g.innerHTML = ICON_FOLDER;
       it.append(g, el("span", "t", colLabel(k.split("/").pop())), el("span", "m", `메모 ${n}개`));
       it.onclick = () => memoGo(k);
       grid.append(it);
     }
-    for (const c of pages) {
+    for (const c of shownPages) {
       const it = el("button", "kb-memo-item"); it.type = "button";
       const g = el("span", "g"); g.innerHTML = ICON_PAGE;
       it.append(g, el("span", "t", c.title));
@@ -1637,6 +1661,8 @@ const KB = {};
     }
     if (!subs.length && !pages.length) grid.append(el("p", "hint", opts.filter.q ? "검색에 맞는 페이지가 없어요" : "아직 하위 페이지가 없어요"));
     sec.append(grid);
+    const total = subs.length + pages.length, shown = shownSubs.length + shownPages.length;
+    if (shown < total) sec.append(moreBtn("kb-memo-more", shown, total, ITEM_STEP, () => { memoLimit += ITEM_STEP; render(); }));
     page.append(sec);
     host.append(page);
   }
