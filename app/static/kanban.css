@@ -777,3 +777,50 @@ body.kb-resizing { cursor: col-resize; user-select: none; }
 .kb-table-more { display: block; margin: 12px auto 24px; }
 .kb-more.kb-col-more { align-self: center; margin: 4px 0; }
 .kb-more.kb-memo-more { display: block; margin: 12px auto 0; }
+
+/* ---------- 콜아웃 (> [!important]) · 표 : 옵시디언처럼 ---------- */
+.co-note, .co-info, .co-todo, .lp-co-note, .lp-co-info, .lp-co-todo { --co: 8, 109, 221; }
+.co-abstract, .co-tip, .lp-co-abstract, .lp-co-tip { --co: 0, 170, 168; }
+.co-success, .lp-co-success { --co: 8, 160, 70; }
+.co-question, .co-warning, .lp-co-question, .lp-co-warning { --co: 226, 112, 0; }
+.co-failure, .co-danger, .co-bug, .lp-co-failure, .lp-co-danger, .lp-co-bug { --co: 220, 48, 70; }
+.co-example, .lp-co-example { --co: 120, 82, 238; }
+.co-quote, .lp-co-quote { --co: 140, 140, 140; }
+.co-ic { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.kb-body-view .co, .kb-dlg .editor-preview .co {
+  margin: 6px 0; padding: 10px 14px; border-radius: 8px; background: rgba(var(--co), 0.1); box-shadow: inset 3px 0 0 rgb(var(--co));
+}
+.kb-body-view .co-title, .kb-dlg .editor-preview .co-title { display: flex; align-items: center; gap: 8px; font-weight: 600; color: rgb(var(--co)); }
+.kb-body-view summary.co-title, .kb-dlg .editor-preview summary.co-title { cursor: pointer; list-style: none; }
+.kb-body-view summary.co-title::-webkit-details-marker { display: none; }
+.kb-body-view summary.co-title::after, .kb-dlg .editor-preview summary.co-title::after { content: "›"; margin-left: 2px; transition: transform 150ms var(--ease); }
+.kb-body-view details[open] > summary.co-title::after, .kb-dlg .editor-preview details[open] > summary.co-title::after { transform: rotate(90deg); }
+.kb-body-view .co-body, .kb-dlg .editor-preview .co-body { margin-top: 6px; }
+.kb-body-view .co blockquote, .kb-body-view blockquote blockquote { margin: 4px 0; }
+.kb-body-view li > ul, .kb-body-view li > ol, .kb-body-view li > .co, .kb-body-view li > blockquote, .kb-body-view li > p { margin-top: 4px; }
+.kb-body-view li.kb-task { list-style: none; margin-left: -20px; }
+.kb-body-view ul.kb-tasklist li.kb-task { margin-left: 0; }
+.kb-mdt-wrap { overflow-x: auto; margin: 6px 0; }
+.kb-mdt { border-collapse: collapse; font-size: 13px; }
+.kb-mdt th, .kb-mdt td { padding: 6px 10px; border: 1px solid var(--line-strong); vertical-align: top; text-align: left; }
+.kb-mdt th { background: var(--raised); font-weight: 600; }
+
+/* 편집기 안의 콜아웃: 이어진 줄을 한 상자로 */
+.kb-dlg .CodeMirror .lp-co, .kb-dlg .CodeMirror .lp-co .cm-quote { font-style: normal; }
+.kb-dlg .CodeMirror .lp-co { background: rgba(var(--co), 0.1); box-shadow: inset 3px 0 0 rgb(var(--co)); padding-left: 14px !important; padding-right: 12px !important; }
+.kb-dlg .CodeMirror .lp-co-head { border-radius: 8px 8px 0 0; padding-top: 6px !important; font-weight: 600; }
+.kb-dlg .CodeMirror .lp-co-end { border-radius: 0 0 8px 8px; padding-bottom: 6px !important; }
+.kb-dlg .CodeMirror .lp-co-head.lp-co-end { border-radius: 8px; }
+.kb-dlg .CodeMirror .lp-qi1 { margin-left: 1.5em; }
+.kb-dlg .CodeMirror .lp-qi2 { margin-left: 3em; }
+.kb-dlg .CodeMirror .lp-qi3 { margin-left: 4.5em; }
+.kb-dlg .CodeMirror .lp-qi4 { margin-left: 6em; }
+.lp-co-title { display: inline-flex; align-items: center; gap: 6px; margin-right: 6px; color: rgb(var(--co)); font-weight: 600; vertical-align: -2px; }
+.kb-dlg .CodeMirror .lp-co-title-text { color: rgb(var(--co)); }
+
+/* 콜아웃 고르기 */
+.kb-dlg-pop.kb-co-pop { width: 300px; }
+.kb-co-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 2px; }
+.kb-co-item { display: flex; align-items: center; gap: 8px; }
+.kb-co-item .co-ic { color: rgb(var(--co)); }
+.kb-co-item.on { background: rgba(var(--co), 0.14); font-weight: 500; }
