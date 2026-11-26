@@ -541,7 +541,7 @@ function renderInner() {
         bar.append(checkbox(sg.ev), el("span", "ttl", sg.ev.title));   // 여러 날 일정도 완료 체크
         bar.onclick = (e) => { e.stopPropagation(); openEdit(sg.ev); };
         bar.onkeydown = (e) => { if (e.key === "Enter") openEdit(sg.ev); };
-        if (sg.ev.canEdit && !sg.ev.recurring) {
+        if (sg.ev.canEdit) {   // 반복 일정도: 놓으면 이 날짜만 / 반복 전체를 고른다
           bar.draggable = true;
           const from = eventDays(sg.ev)[0];
           bar.ondragstart = (e) => { dragging = { ev: sg.ev, from }; e.dataTransfer.effectAllowed = "copyMove"; e.dataTransfer.setData("text/plain", sg.ev.title); };
@@ -608,7 +608,7 @@ function renderInner() {
 
 function makeChip(ev, key) {
   const chip = el("div", "chip" + (ev.done ? " done" : ""));
-  if (ev.canEdit && !ev.recurring) {
+  if (ev.canEdit) {
     chip.draggable = true;
     chip.ondragstart = (e) => {
       dragging = { ev, from: key };
@@ -643,6 +643,7 @@ function shiftBody(ev, days) {
 async function moveEvent(ev, from, to) {
   const days = Math.round((parseYmd(to) - parseYmd(from)) / 86400000);
   if (!days) return;
+  if (ev.recurring) { moveRecurring(ev, to, days); return; }
   try {
     await api(`/api/events?id=${encodeURIComponent(ev.id)}`, { method: "PATCH", body: JSON.stringify(shiftBody(ev, days)) });
     selected = to;
@@ -652,6 +653,21 @@ async function moveEvent(ev, from, to) {
       try { await api(`/api/events?id=${encodeURIComponent(ev.id)}`, { method: "PATCH", body: JSON.stringify(shiftBody(ev, 0)) }); selected = from; invalidateMonths(); loadEvents(); }
       catch (err) { toast("되돌리기 실패: " + err.message); }
     } });
+  } catch (err) { toast("옮기기 실패: " + err.message); }
+}
+// 반복 일정 끌어 옮기기: 그 회차만 옮긴다 (반복 전체는 일정 창에서)
+async function moveRecurring(ev, to, days) {
+  const d = parseYmd(to), when = `${d.getMonth() + 1}월 ${d.getDate()}일`;
+  const scope = await askScope({
+    title: `'${ev.title}' 이 날짜만 ${when}로 옮길까요?`,
+    body: "다른 날의 반복 일정은 그대로예요. 반복 전체를 옮기려면 일정을 눌러 날짜를 바꾸세요",
+    thisLabel: "이 날짜만 옮기기", allLabel: null, danger: false,
+  });
+  if (!scope) return;
+  try {
+    await api(`/api/events?id=${encodeURIComponent(ev.id)}`, { method: "PATCH", body: JSON.stringify({ ...shiftBody(ev, days), occurrence: true }) });
+    selected = to; invalidateMonths(); await loadEvents();
+    toast(`'${ev.title}' 이 날짜만 ${when}로 옮겼습니다`);
   } catch (err) { toast("옮기기 실패: " + err.message); }
 }
 
@@ -1152,6 +1168,7 @@ function formValues() {
     title: f.title.value, date: f.date.value, endDate: f.endDate.value, allDay: f.allDay.checked,
     startTime: tfStart.get(), endTime: tfEnd.get(), location: f.location.value, memo: f.memo.value,
     cat: catValue(), cal: f.cal.value, alarms: alarmMinutes().join(","), repeat: repeatValue(),
+    rule: JSON.stringify(repeatBody()),   // 반복 규칙만 (날짜·시간이 바뀌어도 그대로인 값)
   };
 }
 const isDirty = () => original && JSON.stringify(formValues()) !== JSON.stringify(original);
@@ -1261,6 +1278,19 @@ $("#tpl-btn").onclick = (e) => { e.stopPropagation(); if (tplPop.hidden) { rende
 $("#dlg").addEventListener("click", (e) => { if (!tplPop.hidden && !e.composedPath().includes(tplPop) && e.target !== $("#tpl-btn")) tplPop.hidden = true; });
 $("#dlg").addEventListener("close", () => { tplPop.hidden = true; });
 
+// 일정 시각 → 창의 날짜·시간 칸 값 (종일 일정의 끝은 마지막 날로)
+function formDates(w) {
+  if (w.allDay) return { allDay: true, date: w.start.slice(0, 10), endDate: ymd(addDays(parseYmd(w.end.slice(0, 10)), -1)), s: "09:00", e: "10:00" };
+  const s = new Date(w.start), e = new Date(w.end);
+  return { allDay: false, date: ymd(s), endDate: ymd(e), s: hm(s), e: hm(e) };
+}
+// 반복 일정 창에서 고친 날짜(그 회차 기준) → 원본(첫 일정)에 적용할 날짜: 같은 날 수만큼 옮긴다
+function seriesDates(ed, v) {
+  const o = ed.occForm, s = ed.serForm;
+  if (!o || !s) return {};
+  const dd = (a, b) => Math.round((parseYmd(a) - parseYmd(b)) / 86400000);
+  return { date: ymd(addDays(parseYmd(s.date), dd(v.date, o.date))), endDate: ymd(addDays(parseYmd(s.endDate), dd(v.endDate || v.date, o.endDate))) };
+}
 async function openEdit(ev) {
   if (ev.source === "kanban") { KB.openCardIn(ev.kanban.board, ev.kanban.id); return; }   // 할 일 카드 → 그 카드
   editing = ev;
@@ -1275,17 +1305,11 @@ async function openEdit(ev) {
   f.title.value = ev.title;
   fillCalendarSelect(ev);
   fillCategoryChips(ev.category || "");
-  const when = series || ev;
-  f.allDay.checked = when.allDay;
-  if (when.allDay) {
-    f.date.value = when.start.slice(0, 10);
-    f.endDate.value = ymd(addDays(parseYmd(when.end.slice(0, 10)), -1));
-    tfStart.set("09:00"); tfEnd.set("10:00");
-  } else {
-    const s = new Date(when.start), e = new Date(when.end);
-    f.date.value = ymd(s); f.endDate.value = ymd(e);
-    tfStart.set(hm(s)); tfEnd.set(hm(e));
-  }
+  // 반복 일정도 누른 그 날짜로 보여 준다. '반복 전체'로 바꾸면 원본(첫 일정)을 같은 만큼 옮긴다
+  const occ = formDates(ev);
+  editing.occForm = occ; editing.serForm = series ? formDates(series) : null;
+  f.allDay.checked = occ.allDay; f.date.value = occ.date; f.endDate.value = occ.endDate;
+  tfStart.set(occ.s); tfEnd.set(occ.e);
   rememberTimes();
   f.location.value = ev.location || "";
   f.memo.value = ev.memo || "";
@@ -1300,7 +1324,7 @@ async function openEdit(ev) {
     note.textContent = ev.source === "naver" ? "반복 일정은 네이버 캘린더에서 바꿔 주세요. 여기서는 보기만 됩니다" : "읽기 전용 캘린더라 보기만 됩니다";
   } else if (series) {
     note.hidden = false;
-    note.textContent = `반복 일정입니다. 여기서 고치면 반복 전체(첫 일정 ${f.date.value.replaceAll("-", ".")})가 바뀝니다`;
+    note.textContent = `반복 일정입니다 (첫 일정 ${editing.serForm.date.replaceAll("-", ".")}). 날짜·시간을 바꾸면 '이 날짜만'과 '반복 전체' 중에 고를 수 있어요. 다른 항목만 고치면 반복 전체가 바뀝니다`;
   } else if (ev.source === "google" && ev.memo) {
     note.hidden = false;
     note.textContent = "구글 메모를 고치면 굵은 글씨 같은 서식은 사라지고 글자만 저장됩니다";
@@ -1364,6 +1388,7 @@ function askScope({ title, body, thisLabel, allLabel, danger }) {
   $("#confirm-this").textContent = thisLabel;
   $("#confirm-all").textContent = allLabel || "";
   $("#confirm-all").hidden = !allLabel;
+  $("#confirm-all").style.display = allLabel ? "" : "none";   // .btn 의 display 가 hidden 을 이기지 않게
   for (const b of [$("#confirm-this"), $("#confirm-all")]) { b.classList.toggle("danger-fill", danger); b.classList.toggle("primary", !danger); }
   return new Promise((resolve) => {
     const done = (v) => { d.close(); resolve(v); };
@@ -1461,6 +1486,18 @@ f.onsubmit = async (e) => {
   }
   const [source, calendarId] = f.cal.value.split("\u0000");
   const cat = v.cat ? { color: v.cat } : null;   // 범주 ID 는 서버가 그 캘린더에서 찾아 넣는다
+  const timeChanged = !!editing && ["date", "endDate", "allDay", "startTime", "endTime"].some((k) => v[k] !== original[k]);
+  // 반복 일정의 날짜·시간을 바꾸면: 이 날짜만 / 반복 전체
+  let scope = null;
+  // repeat(요약 글)은 날짜가 바뀌면 같이 바뀌므로, 규칙을 바꿨는지는 rule 로 본다
+  if (editing?.series && timeChanged && v.rule === original.rule && v.cal === original.cal) {
+    scope = await askScope({
+      title: `'${v.title}' 반복 일정의 날짜·시간을 바꿀까요?`,
+      body: "'이 날짜만'을 고르면 다른 날의 반복 일정은 그대로예요",
+      thisLabel: "이 날짜만", allLabel: "반복 전체", danger: false,
+    });
+    if (!scope) return;
+  }
   $("#save").disabled = true;
   saving = true;
   try {
@@ -1473,6 +1510,16 @@ f.onsubmit = async (e) => {
       }) });
       store.set("lastCal", f.cal.value);
       toast(`${source === "naver" ? "네이버" : "구글"}에 추가했습니다`);
+    } else if (scope === "this") {
+      // 이 날짜만: 그 회차만 옮기고(제목·장소·메모·알림을 같이 고쳤으면 그것도 그 회차만), 범주는 반복 전체에
+      const ob = { occurrence: true, date: v.date, endDate: v.endDate || null, allDay: v.allDay, startTime: v.startTime, endTime: v.endTime };
+      if (v.title !== original.title) ob.title = v.title;
+      if (v.location !== original.location) ob.location = v.location;
+      if (v.memo !== original.memo) ob.memo = v.memo;
+      if (v.alarms !== original.alarms) ob.alarms = alarmMinutes();
+      await api(`/api/events?id=${encodeURIComponent(editing.id)}`, { method: "PATCH", body: JSON.stringify(ob) });
+      if (v.cat !== original.cat) await api(`/api/events?id=${encodeURIComponent(editing.id)}`, { method: "PATCH", body: JSON.stringify({ setCategory: true, category: cat, series: true }) });
+      toast("이 날짜만 바꿨습니다");
     } else {
       const body = {};
       if (v.title !== original.title) body.title = v.title;
@@ -1484,10 +1531,18 @@ f.onsubmit = async (e) => {
       if (v.cat !== original.cat) { body.setCategory = true; body.category = cat; }
       if (v.alarms !== original.alarms) body.alarms = alarmMinutes();
       if (editing.series) body.series = true;
-      if (v.repeat !== original.repeat) {
+      if (v.repeat !== original.repeat) {   // (반복 전체: 날짜를 옮기면 규칙도 그 날짜에 맞추어 다시 정한다)
         body.setRepeat = true;
         Object.assign(body, repeatBody(), { date: v.date, endDate: v.endDate || null, allDay: v.allDay, startTime: v.startTime, endTime: v.endTime });
         if (!f.repeat.value) body.repeat = null;
+      }
+      if (editing.series && body.date) {   // 창의 날짜는 이 회차 기준 → 원본(첫 일정)을 같은 날 수만큼
+        Object.assign(body, seriesDates(editing, v));
+        // 매주 반복을 요일까지 그대로 둔 채 옮기면, 요일도 같은 만큼 옮긴다 (화→수)
+        const shift = Math.round((parseYmd(v.date) - parseYmd(editing.occForm.date)) / 86400000);
+        if (body.repeat === "WEEKLY" && v.rule === original.rule && shift % 7) {
+          body.repeatDays = body.repeatDays.map((d) => WD_KEYS[(((WD_KEYS.indexOf(d) + shift) % 7) + 7) % 7]);
+        }
       }
       if (v.cal !== original.cal) {
         // 다른 캘린더로 옮기기. 네이버↔구글이면 새로 만들어야 해서 내용을 모두 보낸다
@@ -1640,8 +1695,9 @@ function renderAlarmCards() {
     const row = el("div", "alarm-actions");
     const snooze = el("button", "btn ghost small", "10분 뒤 다시 알림"); snooze.type = "button";
     const ok = el("button", "btn primary small", "확인"); ok.type = "button";
-    snooze.onclick = () => snoozeAlarm(a.key, 10);
-    ok.onclick = () => dismissAlarm(a.key);
+    // 마우스로 누를 때만 끈다 (엔터·스페이스로 눌린 클릭은 detail 이 0)
+    snooze.onclick = (e) => { if (e.detail) snoozeAlarm(a.key, 10); };
+    ok.onclick = (e) => { if (e.detail) dismissAlarm(a.key); };
     row.append(snooze, ok); card.append(row);
     box.append(card);
   }

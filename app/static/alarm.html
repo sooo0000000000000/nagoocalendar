@@ -70,17 +70,18 @@
       const row = document.createElement("div"); row.className = "row";
       const snooze = document.createElement("button"); snooze.className = "btn ghost small"; snooze.textContent = "10분 뒤 다시 알림";
       const ok = document.createElement("button"); ok.className = "btn primary small"; ok.textContent = "확인";
-      snooze.onclick = async () => {
+      // 마우스로 누를 때만 (엔터·스페이스로 눌린 클릭은 detail 이 0)
+      snooze.onclick = async (e) => {
+        if (!e.detail) return;
         if (inApp) { await post("/api/alarms/snooze", { key: a.key, minutes: 10 }); render(); return; }
         set("snoozes", [...get("snoozes", []), { ...a, key: `${a.key}|z${Date.now()}`, at: Date.now() + 10 * 60000, when: "" }]);
         remove(a.key);
       };
-      ok.onclick = () => remove(a.key);
+      ok.onclick = (e) => { if (e.detail) remove(a.key); };
       row.append(snooze, ok);
       card.append(t, m, w, row);
       list.append(card);
     }
-    list.querySelector(".btn.primary")?.focus();
     fit();
     if (ring) beep();
   }
@@ -101,11 +102,10 @@
     render();
   }
   addEventListener("storage", (e) => { if (!inApp && e.key === "alarmQueue") render(); });
-  addEventListener("keydown", async (e) => {
-    if (e.key !== "Escape") return;
-    if (inApp) await post("/api/alarms/dismiss", { all: true }); else set("alarmQueue", []);
-    closeMe();
-  });
+  // 알림은 마우스로 '확인'을 눌러야만 꺼진다: 엔터·스페이스·Esc 는 아무 일도 하지 않게
+  addEventListener("keydown", (e) => {
+    if (["Enter", " ", "Spacebar", "Escape", "NumpadEnter"].includes(e.key) || e.code === "NumpadEnter") { e.preventDefault(); e.stopPropagation(); }
+  }, true);
   render(!inApp);
   // 짧은 알림음 (브라우저가 막으면 조용히 넘어간다)
   function beep() { try {

@@ -691,6 +691,156 @@ class Naver:
         self._save([self._row(cal_url, url, self._etag(url), raw)])
         return url
 
+    # ---------- 반복 일정의 한 회차만 고치기 (옮기기 등) ----------
+    @staticmethod
+    def _vevent_spans(lines):
+        """맨 위 VEVENT 블록들의 (BEGIN 줄, END 줄) 위치."""
+        out, i = [], 0
+        while i < len(lines):
+            if lines[i] == "BEGIN:VEVENT":
+                j = lines.index("END:VEVENT", i)
+                out.append((i, j))
+                i = j
+            i += 1
+        return out
+
+    @staticmethod
+    def _top_props(block):
+        """블록 안 VEVENT 바로 아래 속성 줄들 (VALARM 안은 빼고)."""
+        out, depth = [], 0
+        for ln in block[1:-1]:
+            if ln.startswith("BEGIN:"):
+                depth += 1
+            elif ln.startswith("END:"):
+                depth -= 1
+            elif depth == 0:
+                out.append(ln)
+        return out
+
+    @staticmethod
+    def _line_instant(line):
+        """DTSTART·RECURRENCE-ID 같은 날짜 줄의 순간 (UTC datetime, 종일이면 date)."""
+        cut = re.search(r"[;:]", line)
+        if not cut:
+            return None
+        try:
+            cal = Calendar.from_ical("BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nDTSTART" + line[cut.start():]
+                                     + "\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")
+            v = next(iter(cal.walk("VEVENT"))).get("DTSTART").dt
+        except Exception:
+            return None
+        return to_dt(v).astimezone(timezone.utc) if isinstance(v, datetime) else v
+
+    @classmethod
+    def _is_occ(cls, line, occ: datetime) -> bool:
+        v = cls._line_instant(line)
+        if isinstance(v, datetime):
+            return v == occ
+        return v is not None and v == occ.astimezone(KST).date()
+
+    @staticmethod
+    def _occ_line(name: str, dts_line: str, occ: datetime) -> str:
+        """원본 DTSTART 와 같은 꼴로 그 회차 시각을 적은 줄 (EXDATE·RECURRENCE-ID)."""
+        params, val = dts_line.split(":", 1)
+        if "VALUE=DATE" in params.upper() and "T" not in val:
+            return f"{name};VALUE=DATE:{occ.astimezone(KST):%Y%m%d}"
+        if val.endswith("Z"):
+            return f"{name}:{occ:%Y%m%dT%H%M%SZ}"
+        tz = re.search(r"TZID=([^;:]+)", params)
+        zone = ZoneInfo(tz.group(1)) if tz else KST
+        return f"{name};TZID={tz.group(1) if tz else 'Asia/Seoul'}:{occ.astimezone(zone):%Y%m%dT%H%M%S}"
+
+    @staticmethod
+    def _set_props(block, new_props: dict, alarms=None):
+        """블록의 속성을 바꾼다 (None 이면 지움). alarms 가 있으면 VALARM 을 통째로 바꾼다."""
+        out, depth, placed, in_alarm = [], 0, set(), False
+        for k, ln in enumerate(block):
+            if 0 < k < len(block) - 1:
+                if ln == "BEGIN:VALARM" and depth == 0 and alarms is not None:
+                    in_alarm = True
+                if in_alarm:
+                    if ln == "END:VALARM":
+                        in_alarm = False
+                    continue
+                if ln.startswith("BEGIN:"):
+                    depth += 1
+                elif ln.startswith("END:"):
+                    depth -= 1
+                elif depth == 0:
+                    name = re.split(r"[;:]", ln, maxsplit=1)[0].upper()
+                    if name in new_props:
+                        if name not in placed:
+                            out += new_props[name] or []
+                            placed.add(name)
+                        continue
+            out.append(ln)
+        missing = [x for n, v in new_props.items() if n not in placed for x in (v or [])]
+        at = next((k for k, ln in enumerate(out) if k > 0 and ln.startswith("BEGIN:")), len(out) - 1)
+        out[at:at] = missing
+        if alarms is not None:
+            out[-1:-1] = valarm_lines(alarms)
+        return out
+
+    def update_occurrence(self, href: str, occ_utc: str, changes: dict):
+        """반복 일정의 한 회차만 고친다. 원본(반복 전체)은 그대로 두고, 그 회차를 따로 고친 블록
+        (RECURRENCE-ID) 으로 둔다. 이미 따로 고친 회차면 그 블록을 고친다."""
+        raw, cal_url = self._fresh_single(href, series=True)
+        occ = datetime.strptime(occ_utc, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+        lines = unfold(raw).splitlines()
+        spans = self._vevent_spans(lines)
+        master = exc = None
+        for i, j in spans:
+            props = self._top_props(lines[i:j + 1])
+            rid = next((x for x in props if x.startswith("RECURRENCE-ID")), None)
+            if rid is None:
+                master = master or (i, j)
+            elif exc is None:
+                dts = next((x for x in props if re.match(r"^DTSTART[;:]", x)), "")
+                if self._is_occ(rid, occ) or (dts and self._is_occ(dts, occ)):
+                    exc = (i, j)
+        if master is None:
+            raise ValueError("반복 일정의 원본을 찾지 못했습니다.")
+        new_props: dict[str, list[str] | None] = {}
+        if "title" in changes:
+            new_props["SUMMARY"] = [f"SUMMARY:{ical_escape(changes['title'])}"]
+        if "location" in changes:
+            new_props["LOCATION"] = [f"LOCATION:{ical_escape(changes['location'])}"] if changes["location"] else None
+        if "memo" in changes:
+            new_props["DESCRIPTION"] = [f"DESCRIPTION:{ical_escape(changes['memo'])}"] if changes["memo"] else None
+        if "start" in changes:
+            s, e, all_day = changes["start"], changes["end"], changes["allDay"]
+            new_props["DTSTART"] = [dt_line("DTSTART", s, all_day)]
+            new_props["DTEND"] = [dt_line("DTEND", e, all_day)]
+            new_props["DURATION"] = None
+        alarms = changes.get("alarms")
+        if exc is not None:
+            i, j = exc
+            block = self._set_props(lines[i:j + 1], new_props, alarms)
+            out = lines[:i] + block + lines[j + 1:]
+        else:
+            if "start" not in changes:
+                raise ValueError("옮길 날짜가 없습니다.")
+            i, j = master
+            mprops = self._top_props(lines[i:j + 1])
+            dts = next(x for x in mprops if re.match(r"^DTSTART[;:]", x))
+            # 원본을 본떠 그 회차 블록을 만든다: 반복 규칙·빠진 날짜는 빼고, 어느 회차인지(RECURRENCE-ID) 적는다
+            drop = {n: None for n in ("RRULE", "RDATE", "EXDATE", "EXRULE", "CREATED", "LAST-MODIFIED", "SEQUENCE")}
+            block = self._set_props(lines[i:j + 1], {**drop, **new_props, "RECURRENCE-ID": [self._occ_line("RECURRENCE-ID", dts, occ)]}, alarms)
+            out = lines[:j + 1] + block + lines[j + 1:]
+        new = "\r\n".join(fold(ln) for ln in out) + "\r\n"
+        self._put(href, new)
+        raw2, _ = self._get(href)
+        # 네이버가 받은 결과 확인: 원본의 반복 규칙과 이 회차 블록이 그대로 있어야 한다
+        after = {prop_key(ln) for ln in unfold(raw2).splitlines()}
+        want = [ln for ln in unfold(new).splitlines() if re.match(r"^(RRULE|RECURRENCE-ID|DTSTART)[;:]", ln)]
+        lost = [ln for ln in want if prop_key(ln) not in after]
+        if lost:
+            self._put(href, raw)  # 되돌리기
+            raw2, _ = self._get(href)
+            self._save([self._row(cal_url, href, self._etag(href), raw2)])
+            raise RuntimeError("네이버가 이 날짜만 바꾸기를 받지 않아 원래대로 되돌렸습니다: " + lost[0][:60])
+        self._save([self._row(cal_url, href, self._etag(href), raw2)])
+
     def delete(self, ref: str, scope: str = "this") -> dict:
         """사용자가 확인한 삭제. 지우기 직전 원문을 돌려줘서 서버가 백업해 두고 되돌릴 수 있게 한다.
         ref = href 또는 href|회차시작(UTC). 반복 일정은 scope='this'(이 날짜만, EXDATE) 또는 'all'(반복 전체)."""
@@ -718,6 +868,16 @@ class Naver:
         """반복 일정에서 한 회차만 빼기: 원본(마스터)에 EXDATE 를 더하고, 그 회차를 따로 고친 블록이 있으면 뺀다."""
         occ = datetime.strptime(occ_utc, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
         lines = unfold(raw).splitlines()
+        # 따로 옮겨 둔 회차면 지금 시각이 아니라 원래 회차(RECURRENCE-ID)를 뺀다
+        for i, j in self._vevent_spans(lines):
+            props = self._top_props(lines[i:j + 1])
+            rid = next((x for x in props if x.startswith("RECURRENCE-ID")), None)
+            dts = next((x for x in props if re.match(r"^DTSTART[;:]", x)), None)
+            if rid and dts and self._is_occ(dts, occ) and not self._is_occ(rid, occ):
+                v = self._line_instant(rid)
+                if v is not None:
+                    occ = v if isinstance(v, datetime) else datetime.combine(v, dtime(), KST).astimezone(timezone.utc)
+                break
         out, block, in_ev = [], [], False
         master_done = False
         for ln in lines:
