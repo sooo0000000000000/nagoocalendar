@@ -127,6 +127,13 @@ class MainApi:
     def __init__(self, desk):
         self._desk = desk
 
+    def set_zoom(self, factor=1.0):
+        """화면 크기 (Ctrl+휠 · Ctrl+＋/－). 0.5 ~ 2 배."""
+        f = max(0.5, min(float(factor), 2.0))
+        win = self._desk.win
+        _invoke(win, lambda: setattr(win.native.webview, "ZoomFactor", f))
+        return True
+
     def open_alarm(self, width=400, height=300):
         """일정 알림 창을 띄운다 (이미 있으면 앞으로 가져와 새로 그림)."""
         self._desk.open_alarm(int(width), int(height))
@@ -165,6 +172,19 @@ def lighten(win):
             core.RemoveWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All)
         except Exception as e:
             logging.info("요청 처리기를 끊지 못함: %s", e)
+    try:
+        _invoke(win, f)
+    except Exception:
+        pass
+
+
+def no_native_zoom(win):
+    """Edge 자체 확대(Ctrl+휠)는 끈다: 화면(zoom.js)이 맡아 단계를 맞추고 크기를 기억한다."""
+    def f():
+        try:
+            _core(win).Settings.IsZoomControlEnabled = False
+        except Exception as e:
+            logging.info("기본 확대를 끄지 못함: %s", e)
     try:
         _invoke(win, f)
     except Exception:
@@ -434,6 +454,7 @@ def main():
 
     def on_loaded():
         lighten(desk.win)
+        no_native_zoom(desk.win)
         if desk.hidden:
             desk.set_hidden(True)
     desk.win.events.loaded += on_loaded

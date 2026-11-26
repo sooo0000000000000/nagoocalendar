@@ -19,7 +19,7 @@ import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, time as dtime, timedelta, timezone
-from urllib.parse import urljoin
+from urllib.parse import quote, urljoin
 from zoneinfo import ZoneInfo
 
 import niquests
@@ -666,7 +666,9 @@ class Naver:
         if cal_url not in {c["url"] for c in self.calendars()}:
             raise ValueError("알 수 없는 네이버 캘린더입니다.")
         uid = f"{uuid.uuid4()}@calendar-dashboard"
-        url = cal_url.rstrip("/") + f"/{uid}.ics"
+        # 네이버는 주소의 '@' 를 '%40' 으로 돌려준다. 같은 꼴로 저장해야 동기화 때 '없어진 일정'으로 지워지지 않는다
+        # (그러면 방금 만든 일정을 고칠 때 '캐시에 없는 일정입니다')
+        url = cal_url.rstrip("/") + f"/{quote(uid, safe='')}.ics"
         lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//calendar-dashboard//KO", "BEGIN:VEVENT",
                  f"UID:{uid}", f"DTSTAMP:{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}",
                  dt_line("DTSTART", start, all_day), dt_line("DTEND", end, all_day),
