@@ -311,6 +311,7 @@ class EventReq(BaseModel):
     addAttachments: list[Attachment] = []
     repeat: str | None = None          # DAILY / WEEKLY / MONTHLY / YEARLY
     series: bool = False               # 반복 일정 전체 수정
+    occurrence: bool = False           # 반복 일정의 이 회차만 수정 (옮기기 등)
     setRepeat: bool = False            # 반복 규칙을 바꾸는지 (repeat 가 비면 반복 해제)
     moveTo: str | None = None          # 수정 때 옮길 캘린더 'naver|url' / 'google|id'
     repeatInterval: int = 1
@@ -452,11 +453,18 @@ def update(id: str, req: EventReq):
 
     def go():
         if source == "naver" and naver:
-            naver.update(rest.split("|")[0], changes, series=req.series)
+            href, _, occ = rest.partition("|")
+            if req.occurrence:
+                if not occ or req.setRepeat or "category" in changes or "addAttachments" in changes:
+                    raise ValueError("이 날짜만 바꿀 때는 날짜·시간·제목·장소·메모·알림만 바꿀 수 있습니다.")
+                naver.update_occurrence(href, occ, changes)
+            else:
+                naver.update(href, changes, series=req.series)
         elif source == "google":
             if "addAttachments" in changes:
                 raise ValueError("구글 일정에는 파일 첨부를 지원하지 않습니다.")
-            google.update(google.series(rest)["masterKey"] if req.series else rest, changes)
+            # 회차 id(원본id_날짜)를 그대로 고치면 구글이 그 회차만 바꾼다
+            google.update(google.series(rest)["masterKey"] if req.series and not req.occurrence else rest, changes)
         else:
             raise ValueError("알 수 없는 일정입니다.")
     if changes:

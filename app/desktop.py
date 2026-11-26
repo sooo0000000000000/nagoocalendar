@@ -214,6 +214,7 @@ class Desk:
         self.alarm = None
         self.tray = None
         self.quitting = False
+        self.alarm_pending = lambda: False   # 서버가 켜지면 남은 알림이 있는지 보는 함수로 바뀐다
         self.hidden = False   # 트레이에 숨어 있는지
 
     def set_hidden(self, h: bool):
@@ -249,9 +250,15 @@ class Desk:
             logging.info("알림 창을 불러오지 못함: %s", e)
 
     def on_alarm_closing(self):
-        """알림 창의 X: 없애지 않고 숨긴다 (다음 알림에 다시 쓴다)."""
+        """알림 창의 X · Alt+F4: 남은 알림이 있으면 닫지 않는다 (마우스로 '확인'을 눌러야 꺼진다).
+        알림이 없으면 없애지 않고 숨긴다 (다음 알림에 다시 쓴다)."""
         if self.quitting:
             return True
+        try:
+            if self.alarm_pending():
+                return False
+        except Exception:
+            pass
         threading.Thread(target=self.close_alarm, daemon=True).start()
         return False
 
@@ -381,6 +388,7 @@ def start_server(desk, ready: threading.Event, box: dict):
         from app.server import alarms
         # 일정 알림: 서버가 시각을 보고, 때가 되면 알림 창 (창이 트레이에 숨어 있어도)
         alarms.on_new = lambda n: desk.open_alarm(400, min(520, 180 + n * 96))
+        desk.alarm_pending = lambda: bool(alarms.queue())
         try:   # 어디서든 누르는 단축키 (설정에서 바꾼다): 창 열기 · 할 일 빠른 추가
             from app.hotkey import Hotkey
             from app.paths import ROOT
