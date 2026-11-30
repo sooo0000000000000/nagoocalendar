@@ -247,9 +247,10 @@ def events(start: str, end: str, sources: str = "naver,google", fresh: bool = Fa
     if "google" in want:
         try:
             out += google.events(s, e, fresh=fresh)
-            if google.offline:   # 인터넷이 안 돼서 저장본을 보여 줌
+            if google.offline:   # 인터넷이 안 되거나 로그인이 만료돼서 저장본을 보여 줌
                 at = datetime.fromtimestamp(google.offline, KST)
-                errors.append(f"구글에 연결하지 못해 저장해 둔 일정을 보여 줘요 ({at.month}/{at.day} {at:%H:%M} 저장)")
+                why = "구글 로그인이 만료돼" if google.status["state"] == "expired" else "구글에 연결하지 못해"
+                errors.append(f"{why} 저장해 둔 일정을 보여 줘요 ({at.month}/{at.day} {at:%H:%M} 저장)")
         except Exception as ex:
             errors.append(f"구글: {type(ex).__name__}: {ex}")
     out.sort(key=lambda x: (x["start"][:10], not x["allDay"], x["start"]))

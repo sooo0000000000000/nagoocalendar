@@ -802,6 +802,7 @@ async function refreshStatus() {
       no_credentials: "credentials.json 이 없습니다. 구글_연결_방법.md 참고",
       disconnected: "구글 계정 연결 전",
       connecting: "브라우저에서 구글 로그인을 마쳐주세요",
+      expired: "구글 로그인이 만료됐어요. 다시 연결해 주세요",
       error: "연결 오류: " + (g.error || ""),
       connected: "오류: " + (g.error || ""),
     }[g.state] || g.state;
