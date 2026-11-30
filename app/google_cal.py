@@ -15,6 +15,7 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
+from google.auth.exceptions import RefreshError
 from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
 from google_auth_oauthlib.flow import InstalledAppFlow
@@ -65,7 +66,13 @@ class Google:
             if c is None:
                 raise RuntimeError("구글이 연결되지 않았습니다.")
             if not c.valid and c.expired and c.refresh_token:
-                c.refresh(Request())
+                try:
+                    c.refresh(Request())
+                except RefreshError as e:
+                    # 로그인이 만료·취소됨 (동의 화면이 '테스트' 상태면 7일마다). 다시 연결해야 한다 → 화면에 '구글 연결' 버튼
+                    if "invalid_grant" in str(e):
+                        self.status.update(state="expired", error=None)
+                    raise
                 self.token_file.write_text(c.to_json(), encoding="utf-8")
         return build("calendar", "v3", credentials=c, cache_discovery=False)
 
