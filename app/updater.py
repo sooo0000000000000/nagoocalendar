@@ -2,7 +2,7 @@
 눌렀을 때 릴리스에 올린 설치 파일(.exe)을 내려받아 조용히 덮어 설치한 뒤 다시 연다. 데이터(%APPDATA%\\캘린더)는 그대로.
 설치 프로그램으로 깐 경우(installed.flag)에만 동작한다."""
 import hashlib
-import os
+import json
 import re
 import subprocess
 import sys
@@ -15,6 +15,9 @@ import niquests
 
 from .version import REPO, VERSION
 
+from .paths import ROOT
+
+STATE_FILE = ROOT / "data" / "update.json"   # 마지막으로 확인한 날짜와 그때의 결과
 API = f"https://api.github.com/repos/{REPO}/releases/latest"
 DOWNLOAD_PREFIX = f"https://github.com/{REPO}/releases/download/"
 MAX_BYTES = 400 * 1024 * 1024
@@ -29,6 +32,32 @@ def installed() -> bool:
 
 
 state["enabled"] = installed()
+
+
+def _today() -> str:
+    return time.strftime("%Y-%m-%d")
+
+
+def _load():
+    """저장해 둔 마지막 확인 결과 (같은 날 다시 켜도 알림을 다시 보여 주기 위해)."""
+    try:
+        s = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if s.get("asset"):
+        _asset.update(s["asset"])
+    if s.get("latest") and _ver(s["latest"]) > _ver(VERSION) and _asset.get("url"):
+        state.update(available=True, latest=s["latest"], notes=s.get("notes", ""))
+    return s
+
+
+def _save(day: str):
+    try:
+        STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+        STATE_FILE.write_text(json.dumps({"day": day, "latest": state["latest"], "notes": state["notes"], "asset": dict(_asset)},
+                                         ensure_ascii=False), encoding="utf-8")
+    except OSError:
+        pass
 
 
 def _ver(s: str) -> tuple:
@@ -52,19 +81,24 @@ def check() -> dict:
                 if exe:
                     _asset.update(url=exe["browser_download_url"], size=exe.get("size") or 0,
                                   sha=str(exe.get("digest") or "").removeprefix("sha256:").lower())
-                state.update(available=new, latest=latest or None, notes=str(j.get("body") or "")[:600], error=None)
+                state.update(available=new, latest=latest or None, notes=str(j.get("body") or "").strip()[:3000], error=None)
         except Exception as e:
             state.update(error=f"{type(e).__name__}")
         state["checkedAt"] = time.time()
+        if not state["error"]:
+            _save(_today())
     return dict(state)
 
 
 def loop():
-    time.sleep(30)
-    while True:
-        if state["enabled"]:
-            check()
-        time.sleep(6 * 3600)
+    """하루에 한 번만 확인한다: 그날 처음 프로그램을 켰을 때. (같은 날 다시 켜면 저번에 찾은 결과만 보여 준다)"""
+    if not state["enabled"]:
+        return
+    saved = _load()
+    if saved.get("day") == _today():
+        return
+    time.sleep(20)
+    check()
 
 
 def install() -> None:
