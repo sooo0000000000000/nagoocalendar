@@ -14,10 +14,16 @@
     if (!bar) { bar = el("div", "upd-bar"); bar.setAttribute("role", "status"); document.body.append(bar); }
     bar.hidden = false; bar.replaceChildren();
     const msg = el("span", "upd-msg", `새 버전 ${u.latest} 이(가) 있어요 (지금 ${u.version})`);
+    const top = el("div", "upd-top");
     const go = el("button", "btn primary small", "지금 업데이트"); go.type = "button"; go.onclick = () => install(go);
     const later = el("button", "btn ghost small", "나중에"); later.type = "button"; later.onclick = () => hide(u.latest);
-    bar.append(msg, go, later);
-    if (u.notes) bar.title = u.notes;
+    top.append(msg, go, later);
+    bar.append(top);
+    if (u.notes) {
+      const notes = el("div", "upd-notes");
+      notes.append(el("div", "upd-notes-h", "주요 내용"), el("div", "upd-notes-b", u.notes.replace(/^#+\s*/gm, "").replace(/\*\*/g, "")));
+      bar.append(notes);
+    }
   }
 
   async function poll(force) {

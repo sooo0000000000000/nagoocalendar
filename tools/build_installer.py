@@ -21,12 +21,24 @@ WORK = ROOT / "build" / "installer"
 CLIENT = ROOT / "google_client.json"
 
 
+def sign(path: Path):
+    """코드 서명 (선택). 환경변수 CAL_SIGN_PFX(인증서 .pfx 경로) · CAL_SIGN_PASS(비밀번호)가 있고 signtool 이 있을 때만."""
+    import os
+    pfx = os.environ.get("CAL_SIGN_PFX")
+    if not pfx:
+        return
+    subprocess.run(["signtool", "sign", "/f", pfx, "/p", os.environ.get("CAL_SIGN_PASS", ""), "/fd", "SHA256",
+                    "/tr", "http://timestamp.digicert.com", "/td", "SHA256", str(path)], check=True)
+    print("서명함:", path.name)
+
+
 def main():
     shutil.rmtree(ba.STAGE / ba.NAME, ignore_errors=True)
     extra = ["--add-data", f"{CLIENT};."] if CLIENT.exists() else []
     print("구글 로그인 정보:", "넣음 (google_client.json)" if CLIENT.exists() else "없음 → 사용자가 직접 만들어야 함")
     ba.build(ROOT / "app" / "static" / "icon.ico", extra)
     app_dir = ba.STAGE / ba.NAME
+    sign(app_dir / f"{ba.NAME}.exe")   # 서명은 압축하기 전에 (설치되는 프로그램 본체)
     shutil.rmtree(WORK, ignore_errors=True)
     WORK.mkdir(parents=True)
     payload = WORK / "payload.zip"
@@ -50,6 +62,7 @@ def main():
         "--distpath", str(OUT), "--workpath", str(WORK / "work"), "--specpath", str(WORK),
         "--add-data", f"{payload};.", str(ROOT / "tools" / "installer.py"),
     ], cwd=ROOT, check=True)
+    sign(OUT / f"{name}.exe")
     print("만들었습니다:", OUT / f"{name}.exe")
 
 
