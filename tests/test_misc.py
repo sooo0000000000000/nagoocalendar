@@ -45,7 +45,8 @@ def test_google_offline_copy(tmp_path):
     g = Google.__new__(Google)
     g.store, g._creds, g._cals_cache, g._cache = Store(tmp_path / "t.db"), object(), (0, None), {}
     cal = {"id": "c1", "name": "시험", "color": "#123456", "writable": True, "defaultAlarms": []}
-    g.calendars = lambda: [cal]
+    g._api_calendars = lambda: [cal]
+    g.feeds = type("F", (), {"events": lambda *a, **k: []})()
     item = {"id": "e1", "summary": "회의", "start": {"date": "2026-11-20"}, "end": {"date": "2026-11-21"}}
     g._list = lambda c, **kw: iter([item])
     a = datetime(2026, 11, 1, tzinfo=ZoneInfo("Asia/Seoul")); b = datetime(2026, 12, 1, tzinfo=ZoneInfo("Asia/Seoul"))

@@ -343,6 +343,10 @@ button.kb-tag:hover { background: color-mix(in oklab, var(--accent) 12%, transpa
 .kb-find .icon-btn { width: 26px; height: 26px; font-size: 11px; }
 .cm-find-hit { background: color-mix(in oklab, #f5d064 60%, transparent); border-radius: 2px; }
 .cm-find-cur { background: #f5a623; color: #000; border-radius: 2px; }
+/* 메모 보기에서 찾기: 페이지 위에 붙어 있는 찾기 칸 + 글자 칠하기 (CSS Highlight) */
+.kb-vfind { position: sticky; top: 0; z-index: 4; margin: 0 0 8px; box-shadow: var(--shadow-float, 0 4px 12px rgba(0,0,0,.08)); }
+::highlight(kb-find-hit) { background-color: color-mix(in oklab, #f5d064 60%, transparent); }
+::highlight(kb-find-cur) { background-color: #f5a623; color: #000; }
 .kb-help-btn { height: 22px; padding: 0 6px; font-size: 12px; color: var(--accent-ink); }
 .kb-help {
   position: absolute; left: 24px; right: 24px; top: 72px; z-index: 8; max-height: calc(100% - 96px); overflow: auto;
@@ -613,20 +617,75 @@ button.kb-tag:hover { background: color-mix(in oklab, var(--accent) 12%, transpa
   position: absolute; inset: 0; width: auto; height: auto; max-width: none; max-height: none; margin: 0; z-index: 5;
   border-radius: 12px; overflow: hidden; animation: none; border: 1px solid var(--line); box-shadow: none;
 }
-.kb-dlg.page[open] { display: flex; flex-direction: column; }
+.kb-dlg.page[open] { display: flex; flex-direction: row; }   /* 본문 | 목차 */
+.kb-dlg.page #kb-form { min-width: 0; }
+.kb-dlg.page .kb-popup-only { display: none !important; }
+.kb-dlg.page .kb-ai-btn { white-space: nowrap; flex: none; }
+/* 목차 때문에 좁아져도 경로가 한 글자씩 세로로 찌그러지지 않게: 자리가 모자라면 단추 줄이 아래로 */
+.kb-dlg.page .dlg-head { flex-wrap: wrap; row-gap: 4px; }
+.kb-dlg.page .kb-crumb { flex: 1 1 200px; min-width: 160px; }
+/* 목차: 전체 페이지에서만. 왼쪽 끝을 끌어 너비 조절, 머리줄 단추·X 로 숨기기 */
+.kb-toc { display: none; }
+/* 보기 화면(메모 보기): 본문 | 목차. 목차는 화면 위에 붙어 따라 내려온다 */
+.kb-memo-wrap { display: flex; align-items: flex-start; min-height: 100%; }
+.kb-memo-wrap > .kb-memo { flex: 1; min-width: 0; }
+.kb-memo-wrap:not(.toc-off) > .kb-vtoc:not([hidden]) {
+  display: flex; flex-direction: column; flex: none; width: var(--toc-w, 240px); position: sticky; top: 0; align-self: flex-start;
+  border-left: 1px solid var(--line); background: var(--card); min-height: 200px;
+}
+.kb-memo-wrap .kb-memo-md :is(h3, h4, h5, h6) { scroll-margin-top: calc(var(--memo-bar-h) + 12px); }
+/* 메모 보기 맨 위 줄 (경로 | 찾기 · 목차 · 편집): 스크롤해도 위에 붙고, 오른쪽 목차 머리('목차')와 같은 높이·같은 줄 */
+.kanban { --memo-bar-h: 48px; }
+.kb-memo-bar {
+  position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 12px; height: var(--memo-bar-h);
+  margin: -4px -32px 0; padding: 0 32px; background: var(--page);
+}
+.kb-memo-bar .kb-memo-crumb { flex: 1; min-width: 0; margin: 0 0 0 -6px; flex-wrap: nowrap; overflow: hidden; }
+.kb-memo-bar .kb-crumb-i { flex: none; }
+.kb-memo-acts { display: flex; align-items: center; gap: 8px; flex: none; }
+.kb-memo-acts .btn .ic { width: 15px; height: 15px; }
+.kb-memo-acts .kb-vtoc-btn[hidden] { display: none; }
+.kb-memo .kb-vfind { top: var(--memo-bar-h); }
+.kb-vtoc .kb-toc-head { height: var(--memo-bar-h); flex: none; padding: 0 10px 0 16px; box-sizing: border-box; }
+.kb-dlg.page:not(.toc-off) .kb-toc {
+  display: flex; flex-direction: column; flex: none; width: var(--toc-w, 240px); min-height: 0; position: relative;
+  border-left: 1px solid var(--line); background: var(--card);
+}
+.kb-toc-rz { position: absolute; left: -4px; top: 0; bottom: 0; width: 8px; cursor: col-resize; z-index: 2; }
+.kb-toc-rz:hover, .kb-toc-rz:focus-visible { background: color-mix(in oklab, var(--accent) 30%, transparent); outline: none; }
+.kb-toc-head { display: flex; align-items: center; justify-content: space-between; padding: 14px 10px 8px 16px; font-size: 13px; font-weight: 600; color: var(--text-2); }
+.kb-toc-head .icon-btn { width: 26px; height: 26px; }
+.kb-toc-list { flex: 1; min-height: 0; overflow-y: auto; padding: 0 8px 24px; display: flex; flex-direction: column; gap: 1px; }
+.kb-toc-i { display: block; width: 100%; text-align: left; font-size: 13px; line-height: 18px; padding: 5px 8px; border-radius: 6px; color: var(--text-2);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: none; }
+.kb-toc-i:hover { background: var(--raised); color: var(--text); }
+.kb-toc-i.on { color: var(--accent-ink); background: color-mix(in oklab, var(--accent) 12%, transparent); font-weight: 500; }
+.kb-toc-i.lv1 { font-weight: 600; color: var(--text); }
+.kb-toc-i.lv1.on { color: var(--accent-ink); }
+.kb-toc-i.lv2 { padding-left: 20px; }
+.kb-toc-i.lv3 { padding-left: 32px; }
+.kb-toc-i.lv4 { padding-left: 44px; font-size: 12px; }
+.kb-toc-empty { font-size: 12px; color: var(--muted); padding: 4px 8px; margin: 0; }
+.kb-dlg .dlg-head-actions { gap: 6px; }
+.kb-dlg .kb-head-btn { align-self: center; flex: none; white-space: nowrap; text-decoration: none; }
+.kb-dlg .kb-head-btn .ic { width: 15px; height: 15px; }
+.kb-dlg .kb-head-btn[hidden] { display: none; }
 .kb-dlg.page .kb-page-only { display: inline-flex !important; }
 .kb-dlg.page #kb-form {
   flex: 1; min-height: 0; max-height: none; overflow-x: hidden; overflow-y: auto; box-sizing: border-box;
   padding: 0 max(32px, calc((100% - 860px) / 2)) 48px;
 }
-.kb-dlg.page .dlg-head { justify-content: flex-start; gap: 6px; position: sticky; top: 0; z-index: 3; background: var(--card); margin: 0; padding: 14px 0 10px; }
+.kb-dlg.page .dlg-head { justify-content: flex-start; gap: 6px; position: sticky; top: 0; z-index: 6; background: var(--card); margin: 0; padding: 14px 0 10px; }
+/* 전체 페이지는 위 여백이 없고 머리줄이 붙어 있으므로: 도구 막대는 머리줄 바로 아래에 (반쯤 잘려 머리줄 뒤로 숨지 않게) */
+.kb-dlg.page .editor-toolbar { top: var(--kb-head-h, 60px); }
 .kb-dlg.page .dlg-head-actions { margin-left: auto; }
 .kb-dlg.page .kb-folder { max-width: 220px; }
 .kb-dlg.page .title-input { font-size: 32px; line-height: 42px; font-weight: 700; border-bottom-color: transparent; padding-top: 16px; }
 .kb-dlg.page .title-input:focus { border-bottom-color: var(--line-strong); }
 .kb-dlg.page .EasyMDEContainer, .kb-dlg.page .CodeMirror { max-width: 100%; }
 .kb-dlg.page .EasyMDEContainer .CodeMirror { min-height: 50vh; }
-.kb-dlg.page .dlg-actions { position: sticky; bottom: 0; background: var(--card); padding: 10px 0 12px; margin-bottom: -48px; }
+/* bottom: -48px = 아래 여백(#kb-form padding-bottom)만큼 내려 창 아래끝에 붙인다. 0 이면 여백만큼 떠서 그 아래로 본문이 비쳐 보인다 */
+.kb-dlg.page .dlg-actions { position: sticky; bottom: -48px; background: var(--card); padding: 10px 0 12px; margin-bottom: -48px; }
 .kb-crumb { align-items: center; gap: 2px; min-width: 0; flex-wrap: wrap; font-size: 13px; }
 .kb-crumb-i { height: 26px; padding: 0 6px; border-radius: 6px; color: var(--text-2); max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 button.kb-crumb-i:hover { background: var(--raised); color: var(--text); }
@@ -770,8 +829,8 @@ body.kb-resizing { cursor: col-resize; user-select: none; }
 .kb-date-btn .ic { width: 14px; height: 14px; }
 
 /* 카드 화면의 'AI 제목' 켜고 끄기 */
-.kb-ai-btn { display: inline-flex; align-items: center; gap: 4px; height: 28px; padding: 0 10px; border-radius: 14px; font-size: 12px; color: var(--muted); box-shadow: inset 0 0 0 1px var(--line-strong); cursor: pointer; transition: background-color 150ms var(--ease), color 150ms var(--ease); }
-.kb-ai-btn .ic { width: 13px; height: 13px; fill: currentColor; stroke: none; }
+.kb-ai-btn { display: inline-flex; align-items: center; align-self: center; flex: none; white-space: nowrap; gap: 6px; height: 32px; padding: 0 12px; border-radius: 8px; font-size: 13px; color: var(--muted); box-shadow: inset 0 0 0 1px var(--line-strong); cursor: pointer; transition: background-color 150ms var(--ease), color 150ms var(--ease); }
+.kb-ai-btn .ic { width: 14px; height: 14px; fill: currentColor; stroke: none; }
 .kb-ai-btn:hover { background: var(--raised); color: var(--text); }
 .kb-ai-btn[aria-pressed="true"] { color: var(--accent-ink); background: color-mix(in oklab, var(--accent) 12%, var(--card)); box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--accent) 40%, transparent); }
 .kb-table-more { display: block; margin: 12px auto 24px; }
@@ -824,3 +883,8 @@ body.kb-resizing { cursor: col-resize; user-select: none; }
 .kb-co-item { display: flex; align-items: center; gap: 8px; }
 .kb-co-item .co-ic { color: rgb(var(--co)); }
 .kb-co-item.on { background: rgba(var(--co), 0.14); font-weight: 500; }
+
+/* 폴더를 아직 연결하지 않았을 때 */
+.kb-connect { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; min-height: 240px; text-align: center; }
+.kb-connect-msg { margin: 0; font-size: 16px; color: var(--text); }
+.kb-connect-sub { margin: 0; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; max-width: 520px; }

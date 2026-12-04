@@ -155,6 +155,11 @@ class AlarmApi:
         self._desk.fit_alarm(float(delta))
         return True
 
+    def pin(self, on=True):
+        """알림 창을 다른 창들 위에 고정 / 고정 해제."""
+        self._desk.pin_alarm(bool(on))
+        return True
+
 
 def _core(win):
     """창 안의 Edge(WebView2) 엔진."""
@@ -275,10 +280,20 @@ class Desk:
         except Exception:
             pass
         try:
-            a.evaluate_js("typeof render === 'function' && render(true)")
+            a.evaluate_js("typeof setPinned === 'function' && setPinned(true); typeof render === 'function' && render(true)")
         except Exception as e:
             logging.info("알림 창을 새로 그리지 못함: %s", e)
         bring_to_front(a)
+        self.pin_alarm(True)   # 새 알림은 늘 맨 위에 고정해서 띄운다 (bring_to_front 가 TopMost 를 풀어 두므로 그 뒤에)
+
+    def pin_alarm(self, on: bool):
+        a = self.alarm
+        if a is None:
+            return
+        try:
+            _invoke(a, lambda: setattr(a.native, "TopMost", on))
+        except Exception as e:
+            logging.info("알림 창 고정을 바꾸지 못함: %s", e)
 
     def fit_alarm(self, delta: float):
         a = self.alarm

@@ -28,9 +28,22 @@
   .row { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
   .btn.small { height: 32px; padding: 0 12px; font-size: 13px; }
   .empty { color: var(--muted); font-size: 13px; }
+  /* 맨 위 고정 단추 (프로그램 창에서만) */
+  /* 고정 단추는 오른쪽 위에 따로 띄워 두어 알림 글 위에 빈 줄을 만들지 않는다 */
+  .pin-bar { position: fixed; top: 15px; right: 16px; z-index: 1; }
+  .pin-bar[hidden] { display: none; }
+  .pin { width: 28px; height: 28px; padding: 0; border-radius: 999px; color: var(--muted); display: inline-grid; place-items: center; }
+  .pin svg { width: 15px; height: 15px; }
+  .pin-bar:not([hidden]) + #list .card:first-child .title { padding-right: 32px; }   /* 제목이 길어도 단추와 겹치지 않게 */
+  .pin[aria-pressed="true"] { color: var(--accent-ink, var(--accent)); background: color-mix(in oklab, var(--accent) 12%, transparent); }
 </style>
 </head>
 <body>
+<div class="pin-bar" id="top" hidden>
+  <button type="button" class="btn ghost pin" id="pin" aria-pressed="true" title="다른 창 위에 늘 보이게 고정돼 있어요. 누르면 고정을 풀어요">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5M9 10.8V4h6v6.8l3 3.2v2H6v-2z"/></svg>
+  </button>
+</div>
 <div id="list"></div>
 <script>
   // 대시보드가 localStorage 'alarmQueue' 에 넣은 알림을 보여 준다. '10분 뒤 다시 알림'은 'snoozes' 에 넣는다.
@@ -48,6 +61,19 @@
     if (!inApp) return get("alarmQueue", []);
     try { return (await (await fetch("/api/alarms")).json()).queue || []; } catch { return []; }
   }
+  // 맨 위 고정: 알림이 오면 늘 고정해서 띄우고(프로그램이 정함), 이 단추로 풀거나 다시 고정한다
+  const pinBtn = document.getElementById("pin");
+  function setPinned(on) {
+    pinBtn.setAttribute("aria-pressed", String(on));
+    pinBtn.setAttribute("aria-label", on ? "고정 해제" : "위에 고정");
+    pinBtn.title = on ? "다른 창 위에 늘 보이게 고정돼 있어요. 누르면 고정을 풀어요" : "누르면 다른 창 위에 늘 보이게 고정해요";
+  }
+  if (inApp) document.getElementById("top").hidden = false;
+  pinBtn.onclick = () => {
+    const on = pinBtn.getAttribute("aria-pressed") !== "true";
+    setPinned(on);
+    window.pywebview?.api?.pin?.(on);
+  };
   const post = (path, body) => fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
   let busy = false;
   // ring: 새 알림이 왔을 때만 소리 (프로그램 창은 미리 숨겨 둔 채 불러 두므로, 불러올 때는 울리지 않는다)
