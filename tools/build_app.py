@@ -19,7 +19,7 @@ DIST = ROOT / "프로그램"
 STAGE = BUILD / "dist"   # 새로 만든 것을 여기에 먼저 둔다
 
 
-def build(icon: Path):
+def build(icon: Path, extra: list[str] | None = None):
     args = [
         sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--windowed",
         "--name", NAME, "--icon", str(icon),
@@ -28,6 +28,7 @@ def build(icon: Path):
         "--collect-submodules", "uvicorn", "--collect-submodules", "app", "--hidden-import", "winreg",
         "--collect-data", "googleapiclient", "--collect-all", "webview",
         "--hidden-import", "tkinter", "--hidden-import", "tkinter.filedialog", "--hidden-import", "pystray._win32",
+        *(extra or []),
         str(ROOT / "캘린더 앱.pyw"),
     ]
     subprocess.run(args, cwd=ROOT, check=True)

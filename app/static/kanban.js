@@ -342,7 +342,24 @@ const KB = {};
     renderToolbar();
     renderViews();
     if (!board.exists) {
-      host.append(el("div", "kb-empty", `폴더를 찾을 수 없어요: ${board.root}. 위 폴더 탭의 ⋯ 에서 경로를 다시 정해 주세요`));
+      const box = el("div", "kb-empty kb-connect");
+      box.append(el("p", "kb-connect-msg", "할 일을 저장할 폴더를 연결해주세요"));
+      if (!board.unlinked) box.append(el("p", "kb-connect-sub", `연결했던 폴더를 찾을 수 없어요: ${board.root}`));
+      const go = el("button", "btn primary", "연결하기"); go.type = "button";
+      go.onclick = async () => {
+        go.disabled = true;
+        try {
+          const p = await api("/api/kanban/pickdir", { method: "POST", body: JSON.stringify({ start: board.unlinked ? "" : board.root }) });
+          if (!p.path) return;
+          const r = await api(`/api/kanban/boards/${board.id}`, { method: "PATCH", body: JSON.stringify({ root: p.path, name: p.path.split(/[\\/]/).filter(Boolean).pop() }) });
+          boards = r.boards; opts.colOrder = []; opts.hiddenCols = []; opts.collapsed = [];
+          save(); board = null; await load();
+          toast("폴더를 연결했어요");
+        } catch (err) { toast(err.message); }
+        finally { go.disabled = false; }
+      };
+      box.append(go);
+      host.append(box);
       return;
     }
     const visible = board.cards.filter(passes);
@@ -1243,9 +1260,19 @@ const KB = {};
       resetO.onclick = () => { delete opts.tableOrder; save(); render(); $("#kb-opt-btn").click(); };
       all.append(showAll, resetO); pop.append(all);
     }
-    if (!isTable()) pop.append(el("div", "kb-pop-sub", "카드에 보일 속성"));
+    // 속성 목록은 지금 보고 있는 폴더(와 그 하위 폴더)의 메모가 쓰는 것만 (보관함 전체의 속성이 다 깔리지 않게)
+    const scopeKeys = (() => {
+      const fo = opts.filter.folder || ""; if (!fo && !isMemo()) return board.propKeys;
+      const used = new Set();
+      // 메모 보기는 이 폴더 바로 안의 메모만 (하위 폴더까지 넣으면 보관함 대부분이 된다)
+      const inScope = (f) => f === fo || (!isMemo() && f?.startsWith(fo + "/"));
+      for (const c of board.cards) if (inScope(c.folder)) for (const k in c.props) used.add(k);
+      return board.propKeys.filter((k) => used.has(k) || shownProps().includes(k));
+    })();
+    const cardProps = !isTable() && !isMemo();   // 메모 보기의 하위 페이지 칸에는 속성이 안 보이므로 고를 것도 없다
+    if (cardProps) pop.append(el("div", "kb-pop-sub", "카드에 보일 속성"));
     const pr = el("div", "kb-chips");
-    for (const k of board.propKeys) {
+    for (const k of scopeKeys) {
       const shown = shownProps().includes(k);
       const b = el("button", "kb-chip" + (shown ? " on" : ""), k); b.type = "button";
       b.onclick = () => {
@@ -1254,11 +1281,11 @@ const KB = {};
       };
       pr.append(b);
     }
-    if (!isTable()) pop.append(pr);   // 표는 위 '표에 보일 열' 에서
-    if (board.propKeys.length) {
+    if (cardProps) pop.append(pr);   // 표는 위 '표에 보일 열' 에서
+    if (scopeKeys.length) {
       pop.append(el("div", "kb-pop-sub", "속성 종류 · ⠿ 를 끌어 순서 바꾸기"));
       let dragK = null;
-      for (const k of board.propKeys) {
+      for (const k of scopeKeys) {
         const r = el("label", "kb-pop-row kb-type-row"); r.draggable = true;
         r.ondragstart = (e) => { dragK = k; r.classList.add("dragging"); e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", k); };
         r.ondragend = () => { r.classList.remove("dragging"); dragK = null; };
@@ -1548,7 +1575,9 @@ const KB = {};
     await savePromise;
   }
   // 메모: 노션처럼 전체 페이지(기본) 또는 팝업
-  const pageMode = () => (board?.open || "popup") === "page";   // 연결한 폴더마다 정한다
+  // 팝업 폴더에서도 '전체 페이지로 보기'를 누르면 그 메모만 전체 페이지로 (닫으면 다시 팝업)
+  let forcePage = false;
+  const pageMode = () => forcePage || (board?.open || "popup") === "page";   // 연결한 폴더마다 정한다
   $("#kb-main").append($("#kb-dlg"));
   function renderCrumb(c) {
     const nav = $("#kb-crumb"); nav.innerHTML = "";
@@ -1585,19 +1614,29 @@ const KB = {};
       const parts = folder.split("/");
       parts.forEach((p, i) => { crumb.append(el("span", "sep", "/")); go(colLabel(p), parts.slice(0, i + 1).join("/"), i === parts.length - 1); });
     }
-    page.append(crumb);
+    // 맨 위 줄: 경로 | 찾기 · 목차 · 편집 (스크롤해도 위에 붙어 있고, 오른쪽 목차의 '목차' 머리와 같은 줄)
+    const bar = el("div", "kb-memo-bar");
+    bar.append(crumb);
+    page.append(bar);
     // 제목 + 편집
     const noteId = folderNoteId(folder), note = board.cards.find((c) => c.id === noteId);
     const head = el("div", "kb-memo-head");
     head.append(el("h1", "kb-memo-title", folder ? colLabel(folder.split("/").pop()) : (b?.name || rootName(boardId))));
     if (note) {
+      const fb = el("button", "btn ghost small kb-vfind-btn"); fb.type = "button"; fb.innerHTML = `${svg("i-search")}<span>찾기</span>`;
+      fb.title = "이 페이지 내용에서 찾기 (Ctrl+F)"; fb.onclick = () => viewFindOpen();
       const ed = el("button", "btn ghost small"); ed.type = "button"; ed.innerHTML = `${ICON_EDIT}<span>편집</span>`;
       ed.title = "이 폴더 페이지 고치기 (본문을 두 번 눌러도 돼요)"; ed.onclick = () => openCard(noteId);
-      head.append(ed);
+      const tb = el("button", "btn ghost small kb-vtoc-btn"); tb.type = "button"; tb.hidden = true;   // 제목 줄이 있을 때만
+      tb.innerHTML = '<svg class="ic" viewBox="0 0 24 24"><path d="M5 7h14M5 12h9M5 17h14"/></svg><span>목차</span>';
+      tb.onclick = () => tocToggle(!toc.open);
+      const acts = el("div", "kb-memo-acts"); acts.append(fb, tb, ed);
+      bar.append(acts);
     }
     page.append(head);
     const bodyBox = el("div", "kb-memo-body");
     page.append(bodyBox);
+    if (vf.bar && !vf.bar.hidden) { bar.after(vf.bar); vf.root = null; }   // 페이지를 새로 그려도 찾기 칸은 그대로 (Enter 로 다시 찾기)
     if (note) fillNote(bodyBox, note);
     else {
       const empty = el("div", "kb-memo-empty");
@@ -1664,7 +1703,19 @@ const KB = {};
     const total = subs.length + pages.length, shown = shownSubs.length + shownPages.length;
     if (shown < total) sec.append(moreBtn("kb-memo-more", shown, total, ITEM_STEP, () => { memoLimit += ITEM_STEP; render(); }));
     page.append(sec);
-    host.append(page);
+    // 본문 | 목차 (목차는 제목 줄이 있을 때만, fillNote 가 채운다)
+    const wrap = el("div", "kb-memo-wrap");
+    const aside = el("aside", "kb-toc kb-vtoc"); aside.setAttribute("aria-label", "목차"); aside.hidden = true;
+    const rz = el("div", "kb-toc-rz"); rz.setAttribute("role", "separator"); rz.setAttribute("aria-label", "목차 너비 조절"); rz.tabIndex = 0; rz.title = "끌어서 너비 조절";
+    const th = el("div", "kb-toc-head"); th.append(el("span", null, "목차"));
+    const tx = el("button", "icon-btn"); tx.type = "button"; tx.title = "목차 숨기기"; tx.setAttribute("aria-label", "목차 숨기기"); tx.innerHTML = svg("i-x");
+    tx.onclick = () => tocToggle(false);
+    th.append(tx);
+    aside.append(rz, th, el("nav", "kb-toc-list"));
+    tocResizer(rz);
+    wrap.append(page, aside);
+    host.append(wrap);
+    tocApply();
   }
   async function fillNote(box, note) {
     let full = noteCache.get(note.id);
@@ -1711,6 +1762,88 @@ const KB = {};
       load({ quiet: true });
     };
     box.append(md);
+    requestAnimationFrame(() => vtocBuild(md));   // 저장본이 있으면 이 함수가 페이지(목차 칸)가 붙기 전에 끝나므로 한 박자 뒤에
+  }
+
+  // ---------- 보기 화면에서 찾기 (Ctrl+F): 편집기를 열지 않고 보이는 글에서 ----------
+  // 글자에 <mark> 를 끼워 넣지 않고 CSS Highlight(범위만 칠하기)로 칠한다 → 긴 메모도 화면을 다시 그리지 않아 빠르다
+  const vf = { bar: null, q: null, n: null, hits: [], i: -1, root: null, sig: "", t: 0 };
+  const canHL = typeof Highlight === "function" && !!globalThis.CSS?.highlights;
+  const viewRoot = () => { const m = document.querySelector("#kanban .kb-memo-md"); return m && m.isConnected && m.getClientRects().length ? m : null; };
+  function viewFindBar() {
+    if (vf.bar) return vf.bar;
+    const bar = el("div", "kb-find kb-vfind"); bar.setAttribute("role", "search"); bar.setAttribute("aria-label", "페이지에서 찾기");
+    const q = el("input"); q.type = "text"; q.placeholder = "이 페이지에서 찾기"; q.autocomplete = "off"; q.setAttribute("aria-label", "찾을 글자");
+    const n = el("span", "kb-find-count"); n.setAttribute("aria-live", "polite");
+    const btn = (label, title, fn) => { const b = el("button", "icon-btn", label); b.type = "button"; b.title = title; b.setAttribute("aria-label", title); b.onclick = fn; return b; };
+    const x = btn("", "닫기 (Esc)", () => viewFindClose()); x.innerHTML = svg("i-x");
+    bar.append(q, n, btn("▲", "이전 (Shift+Enter)", () => viewFindGo(-1)), btn("▼", "다음 (Enter)", () => viewFindGo(1)), x);
+    q.addEventListener("input", () => { clearTimeout(vf.t); vf.t = setTimeout(() => { vf.t = 0; viewFindRun(); }, 150); });
+    q.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); viewFindClose(); return; }
+      if (e.key !== "Enter") return;
+      e.preventDefault();
+      if (vf.t || vf.root !== viewRoot()) { clearTimeout(vf.t); vf.t = 0; viewFindRun(); if (e.shiftKey) viewFindGo(-1); return; }
+      viewFindGo(e.shiftKey ? -1 : 1);
+    });
+    vf.bar = bar; vf.q = q; vf.n = n;
+    return bar;
+  }
+  function viewFindOpen() {
+    const root = viewRoot(); if (!root) return;
+    const bar = viewFindBar(), page = root.closest(".kb-memo");
+    if (bar.parentElement !== page) page.querySelector(".kb-memo-bar").after(bar);   // 맨 위 줄 바로 아래에 붙어 있게 (스크롤해도 보임)
+    bar.hidden = false;
+    const sel = String(getSelection() || "").trim();
+    if (sel && !sel.includes("\n") && sel.length < 80) vf.q.value = sel;
+    vf.q.focus(); vf.q.select();
+    viewFindRun();
+  }
+  function viewFindClear() {
+    if (canHL) { CSS.highlights.delete("kb-find-hit"); CSS.highlights.delete("kb-find-cur"); }
+    vf.hits = []; vf.i = -1; vf.n.textContent = "";
+  }
+  function viewFindClose() { if (vf.bar) { vf.bar.hidden = true; viewFindClear(); vf.root = null; } }
+  function viewFindRun() {
+    viewFindClear();
+    const root = viewRoot(), q = vf.q.value.trim().toLowerCase();
+    vf.root = root;
+    if (!root || !q) return;
+    // 보이는 글자 조각을 한 줄로 이어 붙여서 찾고, 찾은 위치를 다시 조각(글자 노드) 위치로 바꾼다
+    const nodes = [], starts = [];
+    let text = "";
+    const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let nd = w.nextNode(); nd; nd = w.nextNode()) { starts.push(text.length); nodes.push(nd); text += nd.nodeValue; }
+    text = text.toLowerCase();
+    const at = (pos) => {   // pos 가 들어 있는 글자 노드 (이분 탐색)
+      let lo = 0, hi = starts.length - 1;
+      while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (starts[mid] <= pos) lo = mid; else hi = mid - 1; }
+      return [nodes[lo], pos - starts[lo]];
+    };
+    for (let p = text.indexOf(q); p >= 0; p = text.indexOf(q, p + q.length)) {
+      const r = document.createRange();
+      const [sn, so] = at(p), [en, eo] = at(p + q.length - 1);
+      r.setStart(sn, so); r.setEnd(en, eo + 1);
+      vf.hits.push(r);
+    }
+    if (!vf.hits.length) { vf.n.textContent = "없음"; return; }
+    if (canHL) CSS.highlights.set("kb-find-hit", new Highlight(...vf.hits));
+    // 지금 보이는 곳 아래의 첫 번째부터
+    const top = root.closest(".kb-board")?.getBoundingClientRect().top ?? 0;
+    const first = vf.hits.findIndex((r) => r.getBoundingClientRect().bottom > top + 80);
+    vf.i = (first < 0 ? 0 : first) - 1;
+    viewFindGo(1);
+  }
+  function viewFindGo(step) {
+    if (!vf.hits.length) return;
+    if (vf.root !== viewRoot()) { viewFindRun(); return; }   // 페이지가 새로 그려졌으면 다시 찾기
+    vf.i = (vf.i + step + vf.hits.length) % vf.hits.length;
+    const r = vf.hits[vf.i];
+    // 접힌 콜아웃(<details>) 안이면 펼친다
+    for (let d = r.startContainer.parentElement?.closest("details"); d; d = d.parentElement?.closest("details")) d.open = true;
+    if (canHL) CSS.highlights.set("kb-find-cur", new Highlight(r));
+    r.startContainer.parentElement?.scrollIntoView({ block: "center" });
+    vf.n.textContent = `${vf.i + 1} / ${vf.hits.length}`;
   }
 
   // 작은 창 위치
@@ -1728,6 +1861,8 @@ const KB = {};
     if (e.key === "Escape") for (const p of document.querySelectorAll(".kb-pop")) p.hidden = true;
     if (document.body.dataset.view === "kanban" && (e.ctrlKey || e.metaKey) && (e.key === "\\" || e.code === "Backslash")) { e.preventDefault(); setTree(!treeShown()); return; }
     if (document.body.dataset.view !== "kanban" || document.querySelector("dialog[open]")) return;
+    // Ctrl+F: 메모 보기(페이지)에서는 그 내용에서 찾기
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && (e.key === "f" || e.key === "F") && viewRoot()) { e.preventDefault(); viewFindOpen(); return; }
     if (e.target.closest("input, textarea, select")) return;
     if (e.key === "/") { e.preventDefault(); $("#kb-q").focus(); }
     // Alt+1 … Alt+9: 연결한 폴더 탭 바꾸기
@@ -1765,7 +1900,8 @@ const KB = {};
     }
     loadPages();
     propRows = Object.entries(c.props).filter(([k]) => !SYS_KEYS.includes(k)).map(([k, v]) => ({ k, val: v, orig: true }));
-    for (const k of board.propKeys) if (!propRows.some((r) => r.k === k)) propRows.push({ k, val: "", orig: false });
+    // 같은 폴더 메모들의 속성을 빈칸으로 보여 주기만 한다 (auto). 값을 넣지 않으면 파일에 쓰지 않는다
+    for (const k of folderKeys(c.folder)) if (!propRows.some((r) => r.k === k)) propRows.push({ k, val: "", orig: false, auto: true });
     const at = (k) => { const i = board.propKeys.indexOf(k); return i < 0 ? 1e6 : i; };
     propRows.sort((a, b) => at(a.k) - at(b.k));
     renderPropRows();
@@ -1780,12 +1916,20 @@ const KB = {};
     $("#kb-err").textContent = "";
     const dlg = $("#kb-dlg");
     dlg.classList.toggle("page", pageMode());
+    // 전체 페이지: 위 머리줄(경로·단추)이 늘 붙어 있으므로 편집 도구 막대는 그 바로 아래에 붙인다 (머리줄 높이는 경로 길이에 따라 바뀜)
+    if (!dlg._headObs) {
+      const head = dlg.querySelector(".dlg-head");
+      dlg._headObs = new ResizeObserver(() => dlg.style.setProperty("--kb-head-h", `${head.offsetHeight}px`));
+      dlg._headObs.observe(head);
+    }
     dlg.querySelector(".hint-inline").textContent = pageMode() ? "뒤로·Esc 로 닫거나 다른 메모를 열면 저장돼요" : "Esc·바깥 클릭으로 닫으면 저장돼요";
     if (!dlg.open) { if (pageMode()) dlg.show(); else dlg.showModal(); }
     dlg.scrollTop = 0;
     openId = c.id; renderCrumb(c); renderTree();
     setBody(c.body);
     curOrig = snapshot();
+    $("#kb-expand").hidden = pageMode() || !!c.isNew;
+    tocBuild();
     setTimeout(() => (c.isNew ? kf.title.focus() : mde ? mde.codemirror.focus() : kf.body.focus()), 30);
   }
   let propDrag = null;
@@ -1795,6 +1939,12 @@ const KB = {};
     try { await kapi("/api/kanban/proporder", { method: "PUT", body: JSON.stringify({ keys: all }) }); } catch (e) { toast(e.message); }
   }
   const known = (k) => !!k && (board.propKeys.includes(k) || !!board.schema?.[k]);
+  // 같은 폴더의 메모들이 쓰는 속성만 (성격이 다른 폴더의 속성까지 빈칸으로 깔리지 않게). 순서는 보드의 속성 순서
+  function folderKeys(folder) {
+    const used = new Set();
+    for (const cd of board.cards) if (cd.folder === folder) for (const k of Object.keys(cd.props || {})) used.add(k);
+    return board.propKeys.filter((k) => used.has(k));
+  }
   const rowType = (r) => { const k = r.k.trim(); return r.type || (known(k) ? typeOf(k) : "text"); };
   function renderPropRows() {
     const box = $("#kb-props"); box.innerHTML = "";
@@ -2168,6 +2318,7 @@ const KB = {};
     });
     // 실시간 미리보기: 커서 줄만 기호, 나머지는 그려서 보여 준다
     mde.codemirror.addKeyMap({ "Shift-Ctrl-H": () => toggleMark(mde) });
+    mde.codemirror.on("changes", () => tocSoon());   // 목차는 손을 멈추면 다시
     LiveMD.attach(mde.codemirror, { onLink: (t) => openByTitle(t), imgSrc: (n) => imgUrl(n, cur?.folder), onFile: (f, reveal) => openFile(f, cur?.folder, reveal) });
     // 이미지 붙여넣기 · 끌어 놓기 → 옵시디언 첨부 위치에 저장하고 ![[이름]] 넣기
     const imgFiles = (dt) => [...(dt?.files || [])].filter((f) => f.type.startsWith("image/"));
@@ -2376,14 +2527,23 @@ const KB = {};
   // ---------- 내용에서 찾기 (Ctrl+F) ----------
   const fd = { marks: [], hits: [], i: -1 };
   const findBox = $("#kb-find"), findQ = $("#kb-find-q"), findN = $("#kb-find-n");
-  function findClear() { fd.marks.forEach((m) => m.clear()); fd.marks = []; fd.hits = []; fd.i = -1; findN.textContent = ""; }
+  function findClear() {
+    const cm = mde?.codemirror, clear = () => { fd.marks.forEach((m) => m.clear()); fd.cur?.clear(); };
+    if (cm) cm.operation(clear); else clear();
+    fd.marks = []; fd.cur = null; fd.hits = []; fd.i = -1; findN.textContent = "";
+  }
+  // 긴 메모(수천 줄)에서 한 글자로 찾으면 맞는 곳이 수천 개: 노란 칠은 FIND_MARKS 개까지만 하고, 지금 위치는 늘 칠한다.
+  // 칠하기는 한 번에(cm.operation) 해야 편집기가 한 번만 다시 그린다 (하나씩 칠하면 그때마다 다시 그려서 멈춘다)
+  const FIND_MARKS = 1000;
   function findGo(step) {
     const cm = mde?.codemirror; if (!cm || !fd.hits.length) return;
-    if (fd.marks[fd.i]) { const [f, t] = fd.hits[fd.i]; fd.marks[fd.i].clear(); fd.marks[fd.i] = cm.markText(f, t, { className: "cm-find-hit" }); }
-    fd.i = (fd.i + step + fd.hits.length) % fd.hits.length;
-    const [f, t] = fd.hits[fd.i];
-    fd.marks[fd.i].clear(); fd.marks[fd.i] = cm.markText(f, t, { className: "cm-find-cur" });
-    cm.scrollIntoView({ from: f, to: t }, 80);
+    cm.operation(() => {
+      if (fd.cur) { fd.cur.clear(); fd.cur = null; }
+      fd.i = (fd.i + step + fd.hits.length) % fd.hits.length;
+      const [f, t] = fd.hits[fd.i];
+      fd.cur = cm.markText(f, t, { className: "cm-find-cur" });
+      cm.scrollIntoView({ from: f, to: t }, 80);
+    });
     findN.textContent = `${fd.i + 1} / ${fd.hits.length}`;
   }
   function findRun(keepIdx = false) {
@@ -2391,11 +2551,12 @@ const KB = {};
     findClear();
     if (!cm || !q) return;
     const text = cm.getValue().toLowerCase(), needle = q.toLowerCase();
-    for (let p = text.indexOf(needle); p >= 0; p = text.indexOf(needle, p + needle.length)) {
-      const f = cm.posFromIndex(p), t = cm.posFromIndex(p + needle.length);
-      fd.hits.push([f, t]); fd.marks.push(cm.markText(f, t, { className: "cm-find-hit" }));
-    }
+    for (let p = text.indexOf(needle); p >= 0; p = text.indexOf(needle, p + needle.length)) fd.hits.push(p);
     if (!fd.hits.length) { findN.textContent = "없음"; return; }
+    cm.operation(() => {
+      fd.hits = fd.hits.map((p) => [cm.posFromIndex(p), cm.posFromIndex(p + needle.length)]);
+      for (const [f, t] of fd.hits.slice(0, FIND_MARKS)) fd.marks.push(cm.markText(f, t, { className: "cm-find-hit" }));
+    });
     fd.i = -1; findGo(1);
     if (keepIdx && prev > 0 && prev < fd.hits.length) { fd.i = prev - 1; findGo(1); }
   }
@@ -2408,9 +2569,15 @@ const KB = {};
     findQ.focus(); findQ.select(); findRun();
   }
   function findClose() { findBox.hidden = true; findClear(); mde?.codemirror.focus(); }
-  findQ.addEventListener("input", () => findRun());
+  // 칠 때마다 바로 찾지 않고, 손을 멈추면 찾는다 (긴 메모에서 글자마다 멈추지 않게)
+  let findT = 0;
+  findQ.addEventListener("input", () => { clearTimeout(findT); findT = setTimeout(() => { findT = 0; findRun(); }, 150); });
   findQ.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); findGo(e.shiftKey ? -1 : 1); }
+    if (e.key === "Enter") {
+      e.preventDefault(); e.stopPropagation();
+      if (findT) { clearTimeout(findT); findT = 0; findRun(); if (e.shiftKey) findGo(-1); return; }
+      findGo(e.shiftKey ? -1 : 1);
+    }
   });
   $("#kb-find-next").onclick = () => findGo(1);
   $("#kb-find-prev").onclick = () => findGo(-1);
@@ -2446,6 +2613,119 @@ const KB = {};
   $("#kb-cancel").onclick = () => $("#kb-dlg").close();
   $("#kb-dlg").addEventListener("close", () => { suggest?.close(); openId = null; renderTree(); if (kbDirty()) savePromise = saveCard(); else cur = null; });
   $("#kb-back").onclick = () => $("#kb-dlg").close();
+  $("#kb-dlg").addEventListener("close", () => { forcePage = false; });
+  $("#kb-expand").onclick = async () => {
+    if (!cur || cur.isNew) return;
+    const id = cur.id;
+    await closeCard();   // 고친 내용은 저장하고
+    forcePage = true;
+    await openCard(id);
+  };
+
+  // ---------- 목차 (전체 페이지에서만): # ~ #### 제목 줄 ----------
+  const toc = { open: store.get("kbTocOpen", true), w: store.get("kbTocW", 240), items: [], t: 0, raf: 0 };
+  const tocBox = $("#kb-toc"), tocList = $("#kb-toc-list");
+  function tocApply() {
+    for (const x of [$("#kb-dlg"), ...document.querySelectorAll(".kb-memo-wrap")]) {
+      x.classList.toggle("toc-off", !toc.open);
+      x.style.setProperty("--toc-w", `${toc.w}px`);
+    }
+    for (const b of [$("#kb-toc-btn"), ...document.querySelectorAll(".kb-vtoc-btn")]) {
+      b.setAttribute("aria-pressed", String(toc.open));
+      b.title = toc.open ? "목차 숨기기" : "목차 보이기"; b.setAttribute("aria-label", b.title);
+    }
+  }
+  const tocText = (s) => s.replace(/\s+#+\s*$/, "").replace(/!?\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_, a, b) => b || a)
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1").replace(/(\*\*|__|==|~~|`)/g, "").trim();
+  function tocBuild() {
+    toc.t = 0;
+    const cm = mde?.codemirror;
+    tocList.innerHTML = ""; toc.items = [];
+    if (!cm || !pageMode()) return;
+    let fence = false;
+    for (let i = 0, n = cm.lineCount(); i < n; i++) {
+      const t = cm.getLine(i);
+      if (/^\s*```/.test(t)) { fence = !fence; continue; }
+      if (fence) continue;
+      const m = t.match(/^(#{1,4})\s+(.+)/);
+      if (!m) continue;
+      const b = el("button", `kb-toc-i lv${m[1].length}`, tocText(m[2]) || "(제목 없음)"); b.type = "button";
+      b.title = b.textContent;
+      const line = i;
+      b.onclick = () => tocGo(line);
+      tocList.append(b); toc.items.push({ line, b });
+    }
+    if (!toc.items.length) tocList.append(el("p", "kb-toc-empty", "# 으로 시작하는 제목 줄이 없어요"));
+    tocActive();
+  }
+  const tocSoon = () => { clearTimeout(toc.t); toc.t = setTimeout(tocBuild, 300); };
+  // 제목 줄로: 페이지(#kb-form)를 그 줄이 머리줄·도구 막대 바로 아래 오게 스크롤
+  function tocTop() { const tb = kf.querySelector(".editor-toolbar"); return (tb ? tb.getBoundingClientRect().bottom : kf.getBoundingClientRect().top) + 8; }
+  function tocGo(line) {
+    const cm = mde?.codemirror; if (!cm) return;
+    // 커서를 먼저 옮기고(편집기가 커서 쪽으로 스크롤하는 것까지 끝난 뒤) 그 줄을 위로 맞춘다
+    cm.setCursor({ line, ch: cm.getLine(line).length });
+    const fit = () => { kf.scrollTop += cm.charCoords({ line, ch: 0 }, "window").top - tocTop(); };
+    fit(); requestAnimationFrame(() => { fit(); tocActive(); });
+  }
+  function tocActive() {
+    toc.raf = 0;
+    const cm = mde?.codemirror; if (!cm || !toc.items.length) return;
+    const lim = tocTop() + 4;
+    let on = toc.items[0];
+    for (const it of toc.items) { if (cm.charCoords({ line: it.line, ch: 0 }, "window").top <= lim) on = it; else break; }
+    for (const it of toc.items) it.b.classList.toggle("on", it === on);
+  }
+  kf.addEventListener("scroll", () => { if (toc.items.length && !toc.raf) toc.raf = requestAnimationFrame(tocActive); }, { passive: true });
+  const tocToggle = (on) => { toc.open = on; store.set("kbTocOpen", on); tocApply(); };
+  $("#kb-toc-btn").onclick = () => tocToggle(!toc.open);
+  $("#kb-toc-x").onclick = () => tocToggle(false);
+  // 너비 조절: 왼쪽 끝을 끌기 (← → 키로 20px 씩). 전체 페이지·보기 화면이 같은 너비를 쓴다
+  const tocSetW = (w) => { toc.w = Math.round(Math.max(160, Math.min(w, 520))); tocApply(); };
+  function tocResizer(h) {
+    h.addEventListener("pointerdown", (e) => {
+      e.preventDefault(); h.setPointerCapture(e.pointerId);
+      const x0 = e.clientX, w0 = toc.w;
+      const move = (ev) => tocSetW(w0 + (x0 - ev.clientX));
+      h.addEventListener("pointermove", move);
+      h.addEventListener("pointerup", () => { h.removeEventListener("pointermove", move); store.set("kbTocW", toc.w); }, { once: true });
+    });
+    h.addEventListener("keydown", (e) => {
+      if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+      e.preventDefault(); tocSetW(toc.w + (e.key === "ArrowLeft" ? 20 : -20)); store.set("kbTocW", toc.w);
+    });
+  }
+  tocResizer($("#kb-toc-rz"));
+  tocApply();
+
+  // 보기 화면(메모 보기)의 목차: 그려진 본문의 h1~h4
+  const vt = { heads: [], raf: 0 };
+  function vtocBuild(md) {
+    const wrap = md.closest(".kb-memo-wrap"); if (!wrap) return;
+    const aside = wrap.querySelector(".kb-vtoc"), list = aside.querySelector(".kb-toc-list"), btn = wrap.querySelector(".kb-vtoc-btn");
+    list.innerHTML = ""; vt.heads = [];
+    // 본문 그리기가 # → h3 … #### → h6 로 낮춰 그리므로 (페이지 제목이 h1)
+    for (const h of md.querySelectorAll("h3, h4, h5, h6")) {
+      const b = el("button", `kb-toc-i lv${Number(h.tagName[1]) - 2}`, h.textContent.trim() || "(제목 없음)"); b.type = "button"; b.title = b.textContent;
+      b.onclick = () => { h.scrollIntoView({ block: "start" }); };
+      list.append(b); vt.heads.push({ h, b });
+    }
+    aside.hidden = !vt.heads.length;
+    if (btn) btn.hidden = !vt.heads.length;
+    vtocFit(); vtocActive();
+  }
+  // 목차 높이 = 보이는 화면 높이 (위에 붙어 따라 내려오고, 길면 목차 안에서 스크롤)
+  function vtocFit() { const a = document.querySelector(".kb-vtoc"); if (a) a.style.maxHeight = `${$("#kb-board").clientHeight}px`; }
+  function vtocActive() {
+    vt.raf = 0;
+    if (!vt.heads.length || !vt.heads[0].h.isConnected) return;
+    const lim = $("#kb-board").getBoundingClientRect().top + 24;
+    let on = vt.heads[0];
+    for (const it of vt.heads) { if (it.h.getBoundingClientRect().top <= lim) on = it; else break; }
+    for (const it of vt.heads) it.b.classList.toggle("on", it === on);
+  }
+  $("#kb-board").addEventListener("scroll", () => { if (vt.heads.length && !vt.raf) vt.raf = requestAnimationFrame(vtocActive); }, { passive: true });
+  addEventListener("resize", vtocFit);
 
   // ---------- 이전 버전 (고칠 때마다 남긴 백업 · 30일) ----------
   $("#kb-history").onclick = async (e) => {
@@ -2504,7 +2784,7 @@ const KB = {};
     let target = byTitle((v) => v === t) || byTitle((v) => v.toLowerCase() === t.toLowerCase());
     if (!target) {
       try {
-        const r = await kapi("/api/kanban/card", { method: "POST", body: JSON.stringify({ folder, title: t, templateKeys: board.propKeys }) });
+        const r = await kapi("/api/kanban/card", { method: "POST", body: JSON.stringify({ folder, title: t, templateKeys: folderKeys(folder) }) });
         toast(`'${t}' 페이지가 없어 새로 만들었어요`); await load(); target = { id: r.id };
       } catch (e) { toast(e.message); return; }
     }
@@ -2607,7 +2887,7 @@ const KB = {};
     const taken = new Set(board.cards.filter((x) => x.folder === folder).map((x) => x.title));
     if (taken.has(title)) { let n = 2; while (taken.has(`${title} (${n})`)) n++; title = `${title} (${n})`; }
     try {
-      const r = await kapi("/api/kanban/card", { method: "POST", body: JSON.stringify({ folder, title, templateKeys: board.propKeys, props, content: text }) });
+      const r = await kapi("/api/kanban/card", { method: "POST", body: JSON.stringify({ folder, title, templateKeys: folderKeys(folder), props, content: text }) });
       undoStack.push({ type: "created", id: r.id, label: `'${title}' 만들기` });
       toast(wantAi ? `카드를 만들었어요 · AI가 제목을 짓는 중…` : `'${title}' 카드를 만들었어요 · Ctrl+Z 로 되돌리기`);
       if (wantAi) aiRename(r.id, text, title);
@@ -2631,7 +2911,7 @@ const KB = {};
       const t = rowType(r);
       if (r.type && !board.schema?.[key]) newTypes.push([key, r.type]);
       if (r.dirty) { const val = coerce(t, r.val); if (JSON.stringify(val) !== JSON.stringify(orig ?? "")) props[key] = val; }
-      else if (!r.orig && !(key in c.props)) props[key] = "";
+      else if (!r.orig && !r.auto && !(key in c.props)) props[key] = "";   // '+ 속성 추가'로 직접 넣은 빈 속성만
     }
     for (const [k, t] of newTypes) { try { await setType(k, t); } catch {} }
     if (Object.keys(props).length) body.props = props;

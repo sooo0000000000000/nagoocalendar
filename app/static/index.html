@@ -23,7 +23,7 @@
     const mode = get("themeMode", "system");
     if (mode !== "system") root.dataset.theme = mode;
     root.style.setProperty("--accent", get("accent", "#6b8fbf"));
-    const bg = get("paper", null);
+    const bg = get("paper", { light: "#ffffff", dark: "#141415" });   // 처음에는 '흰 종이'
     if (bg) { root.style.setProperty("--page-light", bg.light); root.style.setProperty("--page-dark", bg.dark); }
     const fcss = get("fontCss", ""), fname = get("fontName", "");
     if (fcss) { const st = document.createElement("style"); st.id = "user-font"; st.textContent = fcss; document.head.append(st); }
@@ -188,8 +188,10 @@
       <select name="folder" class="kb-folder" aria-label="열(폴더)"></select>
       <div class="dlg-head-actions">
         <button type="button" class="kb-ai-btn" id="kb-ai" aria-pressed="true" title="제목을 비우고 닫으면 AI가 내용을 요약해 제목을 붙여요 (설정에서도 바꿀 수 있어요)"><svg class="ic" viewBox="0 0 24 24"><path d="M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8z"/><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z"/></svg>AI 제목</button>
-        <button type="button" class="icon-btn" id="kb-history" title="이전 버전 보기 · 되돌리기" aria-label="이전 버전"><svg class="ic" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg></button>
-        <a class="icon-btn" id="kb-open-obs" title="옵시디언에서 열기" aria-label="옵시디언에서 열기"><svg class="ic"><use href="#i-obsidian"/></svg></a>
+        <button type="button" class="btn ghost small kb-head-btn" id="kb-history" title="이전 버전 보기 · 되돌리기"><svg class="ic" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg><span>이전 버전</span></button>
+        <button type="button" class="btn ghost small kb-head-btn kb-page-only" id="kb-toc-btn" title="목차 보이기 · 숨기기" aria-pressed="true"><svg class="ic" viewBox="0 0 24 24"><path d="M5 7h14M5 12h9M5 17h14"/></svg><span>목차</span></button>
+        <a class="btn ghost small kb-head-btn" id="kb-open-obs" title="옵시디언에서 열기"><svg class="ic"><use href="#i-obsidian"/></svg><span>옵시디언 열기</span></a>
+          <button type="button" class="icon-btn kb-popup-only" id="kb-expand" title="전체 페이지로 보기" aria-label="전체 페이지로 보기"><svg class="ic" viewBox="0 0 24 24"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg></button>
           <button type="button" class="icon-btn" id="kb-x" aria-label="닫기"><svg class="ic"><use href="#i-x"/></svg></button>
       </div>
     </div>
@@ -261,6 +263,11 @@
       <button type="button" class="btn primary" id="kb-cancel">완료</button>
     </div>
   </form>
+  <aside class="kb-toc" id="kb-toc" aria-label="목차">
+    <div class="kb-toc-rz" id="kb-toc-rz" role="separator" aria-orientation="vertical" aria-label="목차 너비 조절" tabindex="0" title="끌어서 너비 조절"></div>
+    <div class="kb-toc-head"><span>목차</span><button type="button" class="icon-btn" id="kb-toc-x" title="목차 숨기기" aria-label="목차 숨기기"><svg class="ic"><use href="#i-x"/></svg></button></div>
+    <nav class="kb-toc-list" id="kb-toc-list"></nav>
+  </aside>
 </dialog>
 
 <div class="scrim" id="scrim"></div>
@@ -270,6 +277,11 @@
     <button class="icon-btn" id="close-side" aria-label="설정 닫기"><svg class="ic"><use href="#i-x"/></svg></button>
   </div>
 
+  <section class="cal-only">
+    <h3>계정</h3>
+    <div class="acct-list" id="acct-list"></div>
+    <button type="button" class="btn ghost small acct-ai" id="aiask-open">AI한테 시키기</button>
+  </section>
   <section class="cal-only">
     <h3>네이버</h3>
     <ul class="cals" id="cals-naver"></ul>
@@ -302,6 +314,8 @@
 
   <section>
     <h3>AI</h3>
+    <label class="field side-field"><span>Gemini API 키</span><input id="ai-key" type="password" autocomplete="new-password" placeholder="붙여 넣고 Enter"></label>
+    <p class="hint" id="ai-key-hint"></p>
     <label class="row-toggle"><span>할 일 빈 제목을 AI가 요약해 붙이기</span><input type="checkbox" class="switch" id="ai-title"></label>
     <label class="field side-field"><span>통화 · 면담 상대를 넣을 속성</span><input id="ai-person-prop" list="ai-person-props" autocomplete="off" placeholder="비우면 넣지 않아요 (예: 담당자)"><datalist id="ai-person-props"></datalist></label>
     <p class="hint" id="ai-title-hint">제목을 비우고 닫으면 내용을 요약해 제목을 붙여요. 통화 메모라면 상대 · 일시 · 용건을 담아요. 카드 화면의 'AI 제목' 단추로도 켜고 끌 수 있어요</p>
@@ -379,6 +393,8 @@
       <div class="dlg-head-actions">
         <button type="button" class="btn ghost small" id="tpl-btn" title="자주 쓰는 일정 모양 저장 · 불러오기" aria-haspopup="true">템플릿</button>
         <button type="button" class="btn ghost small" id="dup-btn" title="이 일정과 같은 내용으로 새 일정 만들기 (달력에서는 Ctrl 을 누른 채 끌면 복사)" hidden>복제</button>
+        <button type="button" class="btn ghost small" id="gcopy-btn" title="이 네이버 일정을 구글 캘린더에도 똑같이 만들기 (네이버 일정은 그대로)" aria-haspopup="true" hidden>구글에 복제</button>
+        <div class="tpl-pop" id="gcopy-pop" hidden></div>
         <button type="button" class="btn ghost small" id="cancel-x">닫기</button>
         <button type="button" class="btn primary small" id="save-top" title="저장 (Ctrl+S)">저장</button>
         <div class="tpl-pop" id="tpl-pop" hidden></div>
@@ -469,6 +485,93 @@
       <button type="button" class="btn ghost" id="cancel">닫기</button>
       <button type="submit" class="btn primary" id="save" title="저장 (Ctrl+S)">저장</button>
     </div>
+  </form>
+</dialog>
+
+<dialog id="naver-dlg" class="acct-dlg">
+  <form id="naver-form" method="dialog" autocomplete="off">
+    <div class="dlg-head">
+      <span class="dlg-kicker">네이버 연결</span>
+      <button type="button" class="icon-btn" id="naver-x" aria-label="닫기"><svg class="ic"><use href="#i-x"/></svg></button>
+    </div>
+    <ol class="steps">
+      <li><a href="https://nid.naver.com/user2/help/myInfoV2?m=viewSecurity" target="_blank" rel="noopener">네이버 보안설정</a>을 열어 <b>2단계 인증</b>을 켭니다 (이미 켰으면 건너뛰세요)</li>
+      <li>같은 화면의 <b>애플리케이션 비밀번호 관리</b>에서 이름을 '캘린더'로 하고 비밀번호를 만듭니다</li>
+      <li>아래에 네이버 아이디와 그 <b>애플리케이션 비밀번호</b>를 넣습니다 (로그인 비밀번호가 아닙니다)</li>
+    </ol>
+    <label class="field"><span>네이버 아이디</span><input name="id" required autocomplete="off" placeholder="@naver.com 은 빼고"></label>
+    <label class="field"><span>애플리케이션 비밀번호</span><input name="password" type="password" required autocomplete="new-password" placeholder="네이버가 보여 준 비밀번호"></label>
+    <p class="field-static">비밀번호는 이 PC 의 윈도 계정으로 암호화해서 저장하며, 네이버 외에는 어디로도 보내지 않아요</p>
+    <p class="err" id="naver-err"></p>
+    <div class="dlg-actions">
+      <button type="button" class="btn ghost" id="naver-cancel">취소</button>
+      <button type="submit" class="btn primary" id="naver-go">연결</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="gclient-dlg" class="acct-dlg">
+  <form id="gclient-form" method="dialog">
+    <div class="dlg-head">
+      <span class="dlg-kicker">구글 연결 준비</span>
+      <button type="button" class="icon-btn" id="gclient-x" aria-label="닫기"><svg class="ic"><use href="#i-x"/></svg></button>
+    </div>
+    <p class="field-static">이 프로그램에는 구글 연결 정보가 들어 있지 않아서, 내 구글 계정으로 연결 파일을 한 번 만들어야 해요 (10분 정도)</p>
+    <ol class="steps">
+      <li><a href="https://console.cloud.google.com/projectcreate" target="_blank" rel="noopener">구글 클라우드 콘솔</a>에서 새 프로젝트를 만듭니다</li>
+      <li><a href="https://console.cloud.google.com/apis/library/calendar-json.googleapis.com" target="_blank" rel="noopener">Google Calendar API</a>를 '사용'으로 켭니다</li>
+      <li><a href="https://console.cloud.google.com/auth/overview" target="_blank" rel="noopener">OAuth 동의 화면(Google 인증 플랫폼)</a>을 설정합니다. 외부로 만들면 <b>테스트 사용자</b>에 내 구글 메일을 추가하세요</li>
+      <li><a href="https://console.cloud.google.com/auth/clients" target="_blank" rel="noopener">클라이언트</a> → 만들기 → 유형 <b>데스크톱 앱</b> → 만든 뒤 <b>JSON 다운로드</b></li>
+      <li>내려받은 파일을 아래에서 고릅니다</li>
+    </ol>
+    <label class="field"><span>내려받은 JSON 파일</span><input type="file" name="file" accept=".json,application/json" required></label>
+    <p class="err" id="gclient-err"></p>
+    <div class="dlg-actions">
+      <button type="button" class="btn ghost" id="gclient-cancel">취소</button>
+      <button type="submit" class="btn primary" id="gclient-go">저장하고 구글 로그인</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="feed-dlg" class="acct-dlg">
+  <form id="feed-form" method="dialog" autocomplete="off">
+    <div class="dlg-head">
+      <span class="dlg-kicker">주소로 캘린더 추가</span>
+      <button type="button" class="icon-btn" id="feed-x" aria-label="닫기"><svg class="ic"><use href="#i-x"/></svg></button>
+    </div>
+    <p class="field-static">구글 캘린더 공유 링크를 붙여 넣으면 로그인 없이 일정을 볼 수 있어요 (보기만 되고, 수정은 안 돼요)</p>
+    <label class="field"><span>캘린더 주소</span><input name="url" required placeholder="https://calendar.google.com/calendar/u/0?cid=…"></label>
+    <p class="field-static">받을 수 있는 주소: 공유 링크(cid=…), iCal 주소(…ics), 비공개 iCal 주소, 캘린더 ID.<br>공개되지 않은 캘린더는 주인에게 '공개'로 바꿔 달라고 하거나, '구글 연결'로 로그인해 보세요.</p>
+    <p class="err" id="feed-err" style="white-space:pre-line"></p>
+    <div class="dlg-actions">
+      <button type="button" class="btn ghost" id="feed-cancel">취소</button>
+      <button type="submit" class="btn primary" id="feed-go">추가</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="aiask-dlg" class="acct-dlg">
+  <form method="dialog" onsubmit="return false">
+    <div class="dlg-head">
+      <span class="dlg-kicker">AI한테 시키기</span>
+      <button type="button" class="icon-btn" id="aiask-x" aria-label="닫기"><svg class="ic"><use href="#i-x"/></svg></button>
+    </div>
+    <p class="field-static">브라우저에 연결된 AI(예: Claude in Chrome)에게 아래 글을 붙여 넣으면, 네이버·구글 연결 준비를 대신 진행해 줘요.<br>로그인과 본인 확인(2단계 인증·구글 허용)은 직접 해야 해요.</p>
+    <textarea id="aiask-text" rows="12" readonly aria-label="AI에게 보낼 글"></textarea>
+    <p class="err" id="aiask-err"></p>
+    <div class="dlg-actions">
+      <button type="button" class="btn ghost" id="aiask-close">닫기</button>
+      <button type="button" class="btn primary" id="aiask-copy">복사하기</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="welcome-dlg" class="acct-dlg">
+  <form method="dialog" onsubmit="return false">
+    <div class="dlg-head"><span class="dlg-kicker">처음 오셨네요</span></div>
+    <p class="field-static">네이버와 구글 캘린더를 연결하면 한 화면에서 같이 볼 수 있어요.<br>둘 중 하나만 연결해도 되고, 나중에 설정 → 계정에서 언제든 할 수 있어요.</p>
+    <div class="acct-list" id="welcome-list"></div>
+    <div class="dlg-actions"><button type="button" class="btn ghost" id="aiask-open-w">AI한테 시키기</button><button type="button" class="btn ghost" id="welcome-close">나중에 할게요</button></div>
   </form>
 </dialog>
 
@@ -563,6 +666,8 @@
 <script src="/static/livemd.js?v=19"></script>
 <script src="/static/kanban.js?v=22"></script>
 <script src="/static/backup.js?v=18"></script>
+<script src="/static/accounts.js?v=1"></script>
+<script src="/static/updates.js?v=1"></script>
 <script src="/static/hotkey.js?v=19"></script>
 <script src="/static/palette.js?v=1"></script>
 <script src="/static/shortcuts.js?v=2"></script>

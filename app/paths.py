@@ -13,6 +13,10 @@ def _app_root() -> Path:
         return Path(os.environ["CAL_ROOT"]).resolve()
     if getattr(sys, "frozen", False):
         exe = Path(sys.executable).resolve().parent
+        if (exe / "installed.flag").is_file():   # 설치 프로그램으로 깔린 것: 데이터는 사용자별 폴더에 (업데이트해도 남는다)
+            d = Path(os.getenv("APPDATA") or Path.home()) / "캘린더"
+            d.mkdir(parents=True, exist_ok=True)
+            return d
         for d in (exe, *exe.parents):
             if (d / "data").is_dir() or (d / ".env").is_file() or (d / "credentials.json").is_file():
                 return d
@@ -21,5 +25,7 @@ def _app_root() -> Path:
 
 
 ROOT = _app_root()
+# 프로그램에 넣어 둔 구글 OAuth 클라이언트 (있으면 사용자는 credentials.json 을 만들 필요 없이 로그인만 한다)
+BUNDLED_GOOGLE_CLIENT = (Path(sys._MEIPASS) / "google_client.json") if hasattr(sys, "_MEIPASS") else Path(__file__).resolve().parent.parent / "google_client.json"
 # 화면 파일: 코드와 함께 있는 곳 (exe 로 묶이면 그 안). 데이터 폴더(ROOT)와는 따로다
 STATIC = (Path(sys._MEIPASS) / "app" / "static") if hasattr(sys, "_MEIPASS") else Path(__file__).resolve().parent / "static"

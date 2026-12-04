@@ -503,6 +503,7 @@ class Kanban:
     def board(self):
         root = self.root
         info = {"id": self.cfg.get("id"), "name": self.cfg.get("name"), "view": self.view,
+                "unlinked": not self.cfg.get("root") or Path(self.cfg["root"]) == self.default_root,   # 아직 폴더를 연결한 적 없음
                 "open": self.cfg.get("open") or default_open(self.view)}
         if not root.is_dir():
             return {**info, "root": str(root), "exists": False, "columns": [], "cards": [], "order": {}, "propKeys": [], "schema": {}}

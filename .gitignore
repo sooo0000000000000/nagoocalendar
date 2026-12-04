@@ -12,3 +12,7 @@ obsidian data/
 build/
 프로그램/
 .pytest_cache/
+
+# 구글 로그인 정보 · 설치 파일 (tools/build_installer.py)
+google_client.json
+설치파일/

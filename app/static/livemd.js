@@ -31,12 +31,26 @@ const LiveMD = (() => {
   const IMG_SIZE = /^\d+(x\d+)?$/;
 
   function attach(cm, { onLink, onToggle, imgSrc, onFile } = {}) {
-    let marks = [], lineCls = [], raf = 0;
+    // 줄마다 붙인 표시(marks)와 줄 class 를 그 줄(LineHandle)에 묶어 둔다.
+    // 아주 긴 메모(수천 줄)에서 글자 하나 칠 때마다 전체를 다시 그리면 수십 초씩 멈추므로, 바뀐 줄만 다시 그린다.
+    let byLine = new Map(), cur = null, raf = 0, dirtyAll = true, dirty = new Set(), prevActive = [];
+    const marks = { push: (mk) => cur.marks.push(mk) };
     const widget = (tag, cls, text) => { const e = document.createElement(tag); e.className = cls; if (text != null) e.textContent = text; return e; };
     const hide = (line, a, b) => marks.push(cm.markText({ line, ch: a }, { line, ch: b }, { collapsed: true }));
     const styleRange = (line, a, b, cls) => marks.push(cm.markText({ line, ch: a }, { line, ch: b }, { className: cls }));
     const replace = (line, a, b, el) => marks.push(cm.markText({ line, ch: a }, { line, ch: b }, { replacedWith: el, handleMouseEvents: false }));
-    const addCls = (line, cls) => { cm.addLineClass(line, "text", cls); lineCls.push([line, cls]); };
+    const addCls = (line, cls) => { cm.addLineClass(line, "text", cls); cur.cls.push(cls); };
+    function clearLine(h) {
+      const e = byLine.get(h); if (!e) return;
+      for (const mk of e.marks) mk.clear();
+      for (const c of e.cls) cm.removeLineClass(h, "text", c);
+      byLine.delete(h);
+    }
+    function begin(i) {
+      const h = cm.getLineHandle(i);
+      clearLine(h);
+      cur = { marks: [], cls: [] }; byLine.set(h, cur);
+    }
 
     function inline(i, text) {
       const taken = [];
@@ -115,35 +129,61 @@ const LiveMD = (() => {
       }
     }
 
+    function taskBox(i, on) {
+      const box = document.createElement("input"); box.type = "checkbox"; box.className = "lp-check"; box.checked = on;
+      box.addEventListener("mousedown", (e) => {
+        e.preventDefault(); e.stopPropagation();
+        const line = cm.getLineNumber(h) ?? i, t = cm.getLine(line), idx = t.search(/\[( |x|X)\]/);
+        if (idx >= 0) cm.replaceRange(on ? "[ ]" : "[x]", { line, ch: idx }, { line, ch: idx + 3 }, "+lp-toggle");
+        onToggle?.();
+      });
+      const h = cm.getLineHandle(i);
+      return box;
+    }
+
     function render() {
       raf = 0;
+      const full = dirtyAll, want = new Set();
+      if (!full) for (const h of dirty) { const n = cm.getLineNumber(h); if (n != null) want.add(n); }
+      dirtyAll = false; dirty = new Set();
       cm.operation(() => {
-        for (const mk of marks) mk.clear();
-        for (const [l, c] of lineCls) cm.removeLineClass(l, "text", c);
-        marks = []; lineCls = [];
+        if (full) { for (const h of [...byLine.keys()]) clearLine(h); byLine = new Map(); }
         const sels = cm.listSelections();
         const active = new Set();
         for (const s of sels) for (let l = Math.min(s.anchor.line, s.head.line); l <= Math.max(s.anchor.line, s.head.line); l++) active.add(l);
         const focused = cm.hasFocus();
+        const caret = sels.length === 1 && sels[0].empty() ? sels[0].head : null;
         let fence = false, co = null, inQuote = false;
         for (let i = 0; i < cm.lineCount(); i++) {
           let text = cm.getLine(i);
-          if (/^\s*```/.test(text)) { fence = !fence; addCls(i, "lp-fence"); inQuote = false; continue; }
-          if (fence) { addCls(i, "lp-codeblock"); continue; }
+          // 앞 줄들의 상태(코드 블록·콜아웃)는 늘 끝까지 따라가고, 표시는 다시 그릴 줄에만 붙인다
+          if (full || want.has(i)) begin(i); else cur = null;
+          if (/^\s*```/.test(text)) { fence = !fence; if (cur) addCls(i, "lp-fence"); inQuote = false; continue; }
+          if (fence) { if (cur) addCls(i, "lp-codeblock"); continue; }
           // 인용 · 콜아웃: 이어진 > 줄을 한 덩어리로 칠한다 (편집 중인 줄도 색은 그대로)
           const q = text.match(QUOTE);
           let p = 0, head = null;
           if (q) {
             head = text.slice(q[0].length).match(CO_HEAD);
             if (head) co = callout(head[1]); else if (!inQuote) co = null;
-            const lvl = Math.min(4, Math.floor(q[1].replace(/\t/g, "    ").length / 4));
-            let cls = co ? `lp-co lp-co-${co.fam}${head ? " lp-co-head" : ""}` : "lp-quote";
-            if (co && !(i + 1 < cm.lineCount() && QUOTE.test(cm.getLine(i + 1)))) cls += " lp-co-end";
-            addCls(i, cls + (lvl ? ` lp-qi${lvl}` : ""));
+            if (cur) {
+              const lvl = Math.min(4, Math.floor(q[1].replace(/\t/g, "    ").length / 4));
+              let cls = co ? `lp-co lp-co-${co.fam}${head ? " lp-co-head" : ""}` : "lp-quote";
+              if (co && !(i + 1 < cm.lineCount() && QUOTE.test(cm.getLine(i + 1)))) cls += " lp-co-end";
+              addCls(i, cls + (lvl ? ` lp-qi${lvl}` : ""));
+            }
             p = q[0].length;
           }
           inQuote = !!q;
-          if (focused && active.has(i)) continue;   // 편집 중인 줄은 기호 그대로
+          if (!cur) continue;
+          if (focused && active.has(i)) {   // 편집 중인 줄은 기호 그대로. 목록 점·체크박스만은 커서가 그 뒤에 있으면 그대로 보인다
+            const lm = !q && caret && caret.line === i && text.match(/^(\s*)[-*+]\s+(\[( |x|X)\]\s?)?/);
+            if (lm && caret.ch > lm[0].length) {
+              if (lm[2]) replace(i, lm[1].length, lm[0].length, taskBox(i, lm[3].trim() !== ""));
+              else replace(i, lm[1].length, lm[0].length, widget("span", "lp-bullet", "•"));
+            }
+            continue;
+          }
           let m;
           if (q) {
             hide(i, 0, p);
@@ -162,14 +202,7 @@ const LiveMD = (() => {
           if ((m = body.match(/^(#{1,6})\s+/))) { hide(i, p, p + m[0].length); addCls(i, `lp-h lp-h${m[1].length}`); inline(i, text); continue; }
           if ((m = body.match(/^(\s*)[-*+]\s+\[( |x|X)\]\s?/))) {
             const on = m[2].trim() !== "";
-            const box = document.createElement("input"); box.type = "checkbox"; box.className = "lp-check"; box.checked = on;
-            box.addEventListener("mousedown", (e) => {
-              e.preventDefault(); e.stopPropagation();
-              const t = cm.getLine(i), idx = t.search(/\[( |x|X)\]/);
-              if (idx >= 0) cm.replaceRange(on ? "[ ]" : "[x]", { line: i, ch: idx }, { line: i, ch: idx + 3 }, "+lp-toggle");
-              onToggle?.();
-            });
-            replace(i, p + m[1].length, p + m[0].length, box);
+            replace(i, p + m[1].length, p + m[0].length, taskBox(i, on));
             if (on) addCls(i, "lp-done");
             addCls(i, "lp-task");
             inline(i, text);
@@ -182,13 +215,31 @@ const LiveMD = (() => {
       });
     }
     const schedule = () => { if (!raf) raf = requestAnimationFrame(render); };
-    cm.on("cursorActivity", schedule);
-    cm.on("change", schedule);
-    cm.on("focus", schedule);
-    cm.on("blur", schedule);
-    cm.on("refresh", schedule);
+    const mark = (n) => { if (n >= 0 && n < cm.lineCount()) dirty.add(cm.getLineHandle(n)); };
+    // 커서가 있던 줄과 새로 온 줄만 (기호를 보였다 숨겼다)
+    function activeMoved() {
+      const now = [];
+      for (const s of cm.listSelections()) for (let l = Math.min(s.anchor.line, s.head.line); l <= Math.max(s.anchor.line, s.head.line); l++) now.push(cm.getLineHandle(l));
+      for (const h of [...prevActive, ...now]) dirty.add(h);
+      prevActive = now;
+      schedule();
+    }
+    cm.on("cursorActivity", activeMoved);
+    cm.on("focus", activeMoved);
+    cm.on("blur", activeMoved);
+    cm.on("change", (_, ch) => {
+      const added = ch.text.length, from = ch.from.line, to = from + added - 1;
+      // 코드 블록 경계가 생기거나 없어지면 아래가 모두 바뀐다. 통째로 바뀌면(불러오기) 전부
+      if (dirtyAll || added > 200 || [...ch.text, ...(ch.removed || [])].some((t) => /^\s*```/.test(t))) { dirtyAll = true; schedule(); return; }
+      let a = Math.max(0, from - 1), b = Math.min(cm.lineCount() - 1, to + 1);
+      // 인용·콜아웃 덩어리는 머리 줄이 색을 정하고 끝 줄이 모양을 정하므로 덩어리 전체를
+      while (a > 0 && QUOTE.test(cm.getLine(a))) a--;
+      while (b < cm.lineCount() - 1 && QUOTE.test(cm.getLine(b))) b++;
+      for (let n = a; n <= b; n++) mark(n);
+      schedule();
+    });
     schedule();
-    return { refresh: schedule };
+    return { refresh: () => { dirtyAll = true; schedule(); } };
   }
 
   // [[ 페이지 링크 넣기: 제목 검색 목록

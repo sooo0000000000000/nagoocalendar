@@ -21,6 +21,8 @@ from google.oauth2.credentials import Credentials
 from google_auth_oauthlib.flow import InstalledAppFlow
 from googleapiclient.discovery import build
 
+from .feeds import Feeds
+from .paths import BUNDLED_GOOGLE_CLIENT
 from .store import series_done, set_series_done
 
 KST = ZoneInfo("Asia/Seoul")
@@ -44,9 +46,10 @@ def html_to_text(s: str) -> str:
 
 class Google:
     def __init__(self, root: Path, store):
-        self.cred_file = root / "credentials.json"
+        self.user_cred_file = root / "credentials.json"   # 사용자가 직접 만든 클라이언트 (있으면 우선)
         self.token_file = root / "data" / "token.json"
         self.store = store
+        self.feeds = Feeds(root / "data" / "feeds.json")   # 주소로 추가한 읽기 전용 캘린더
         self.status = {"state": "disconnected", "error": None}
         self._lock = threading.Lock()
         self._creds = None
@@ -57,8 +60,38 @@ class Google:
                 self.status["state"] = "connected"
             except Exception as e:
                 self.status.update(state="error", error=str(e))
-        elif not self.cred_file.exists():
+        elif not self.cred_file:
             self.status["state"] = "no_credentials"
+
+    @property
+    def cred_file(self) -> Path | None:
+        """로그인에 쓸 OAuth 클라이언트 파일: 사용자 것 > 프로그램에 들어 있는 것."""
+        for f in (self.user_cred_file, BUNDLED_GOOGLE_CLIENT):
+            if f.is_file():
+                return f
+        return None
+
+    def save_client(self, text: str):
+        """사용자가 가져온 credentials.json 내용을 검사해 저장."""
+        try:
+            d = json.loads(text)
+            c = d.get("installed")
+            if not (c and c.get("client_id") and c.get("client_secret")):
+                raise ValueError
+        except Exception:
+            raise ValueError("데스크톱 앱용 OAuth 클라이언트 파일(credentials.json)이 아닙니다. 유형을 '데스크톱 앱'으로 만들었는지 확인해 주세요.")
+        self.user_cred_file.write_text(json.dumps(d), encoding="utf-8")
+        if self.status["state"] == "no_credentials":
+            self.status.update(state="disconnected", error=None)
+
+    def disconnect(self):
+        """이 PC 에서 구글 로그인 정보를 지운다 (구글 계정과 일정은 그대로)."""
+        with self._lock:
+            self._creds = None
+        self.token_file.unlink(missing_ok=True)
+        self._cals_cache = (0.0, [])
+        self.invalidate()
+        self.status.update(state="disconnected" if self.cred_file else "no_credentials", error=None)
 
     def _service(self):
         with self._lock:
@@ -78,7 +111,7 @@ class Google:
 
     def connect(self):
         """브라우저를 열어 구글 로그인 → token.json 저장. 백그라운드 스레드에서 호출."""
-        if not self.cred_file.exists():
+        if not self.cred_file:
             self.status.update(state="no_credentials", error=None)
             return
         try:
@@ -109,6 +142,9 @@ class Google:
         return (json.loads(rows[0]["data"]), rows[0]["ts"]) if rows else None
 
     def calendars(self):
+        return self._api_calendars() + self.feeds.calendars()
+
+    def _api_calendars(self):
         if self._creds is None:
             return []
         ts, cached = self._cals_cache
@@ -192,10 +228,14 @@ class Google:
         self._cache.clear()
 
     def events(self, start: datetime, end: datetime, calendar_ids: set[str] | None = None, fresh: bool = False):
+        done = {r["key"] for r in self.store.q("SELECT key FROM google_done")}
+        return self._api_events(start, end, calendar_ids, fresh) + self.feeds.events(start, end, calendar_ids, done)
+
+    def _api_events(self, start, end, calendar_ids=None, fresh=False):
         if self._creds is None:
             return []
         done = {r["key"] for r in self.store.q("SELECT key FROM google_done")}
-        cals = [c for c in self.calendars() if calendar_ids is None or c["id"] in calendar_ids]
+        cals = [c for c in self._api_calendars() if calendar_ids is None or c["id"] in calendar_ids]
         key = (start.isoformat(), end.isoformat())
         hit = self._cache.get(key)
         if hit and not fresh and time.time() - hit[0] < self.CACHE_SEC:
@@ -222,11 +262,11 @@ class Google:
 
     def search(self, q: str, fields: set[str], start: datetime, end: datetime, calendar_ids: set[str] | None,
                limit: int = 300):
-        if self._creds is None:
-            return []
         done = {r["key"] for r in self.store.q("SELECT key FROM google_done")}
-        out = []
-        for c in self.calendars():
+        out = self.feeds.search(q, fields, start, end, calendar_ids, done, limit)
+        if self._creds is None:
+            return out
+        for c in self._api_calendars():
             if calendar_ids is not None and c["id"] not in calendar_ids:
                 continue
             kw = {"timeMin": start.isoformat(), "timeMax": end.isoformat()}
@@ -299,7 +339,15 @@ class Google:
         if "memo" in changes:
             body["description"] = changes["memo"]
         if "start" in changes:
-            body.update(self._time_body(changes["start"], changes["end"], changes["allDay"]))
+            tb = self._time_body(changes["start"], changes["end"], changes["allDay"])
+            # patch 는 원래 값에 덧쓰므로, 종일 ↔ 시간 지정으로 바꾸면 반대쪽 칸(date / dateTime)이 남아
+            # 구글이 "Invalid start time" 으로 거절한다 → 반대쪽 칸을 null 로 지운다
+            for k in ("start", "end"):
+                if changes["allDay"]:
+                    tb[k].update(dateTime=None, timeZone=None)
+                else:
+                    tb[k]["date"] = None
+            body.update(tb)
         if "alarms" in changes:
             body["reminders"] = self._reminders(changes["alarms"])
         if "rrule" in changes:

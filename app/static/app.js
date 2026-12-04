@@ -2,7 +2,7 @@ const API_VERSION = 18;   // server.py 의 API_VERSION 과 같아야 한다
 const $ = (s) => document.querySelector(s);
 // 환경설정 키: 바뀌면 서버(data/settings.json)에도 저장해서 다른 PC 에서 이어 쓴다
 const SETTING_KEYS = ["hiddenCals", "calColors", "catSettings", "themeMode", "accent", "paper", "hideDone", "doneLast",
-  "notifyNaver", "notifyGoogle", "fullWeeks", "allWeeksOpen", "eventTemplates", "searchCals", "lastCal", "spanMulti", "defaultCal", "dayWidth", "kanban", "kanbanBoards", "kanbanBoard", "appView", "fontPreset", "fontCss", "fontName", "userFonts", "aiTitle", "aiPersonProp"];
+  "notifyNaver", "notifyGoogle", "fullWeeks", "allWeeksOpen", "eventTemplates", "searchCals", "lastCal", "spanMulti", "defaultCal", "dayWidth", "kanban", "kanbanBoards", "kanbanBoard", "appView", "fontPreset", "fontCss", "fontName", "userFonts", "aiTitle", "aiPersonProp", "kbTocOpen", "kbTocW"];
 let saveTimer = null;
 function saveSettingsNow() {
   clearTimeout(saveTimer); saveTimer = null;
@@ -157,7 +157,7 @@ function applyTheme() {
   const root = document.documentElement;
   const mode = store.get("themeMode", "system");
   const accent = store.get("accent", ACCENTS[0][1]);
-  const paper = store.get("paper", { light: PAPERS[0][1], dark: PAPERS[0][2] });
+  const paper = store.get("paper", { light: PAPERS[1][1], dark: PAPERS[1][2] });   // 처음에는 '흰 종이'
   if (mode === "system") delete root.dataset.theme; else root.dataset.theme = mode;
   root.style.setProperty("--accent", accent);
   root.style.setProperty("--page-light", paper.light);
@@ -453,9 +453,17 @@ function checkbox(ev) {
   return cb;
 }
 
+// 하루 안의 일정: 네이버·구글 가리지 않고 종일 일정 먼저, 그다음 시작 시각 순 (완료를 아래로 두면 완료는 맨 아래)
+const startMs = (ev) => (ev.allDay ? 0 : new Date(ev.start).getTime());
 function sortDay(list) {
-  if (!$("#done-last").checked) return list;
-  return [...list].sort((a, b) => a.done - b.done);
+  const doneLast = $("#done-last").checked;
+  return [...list].sort((a, b) => (doneLast ? a.done - b.done : 0) || b.allDay - a.allDay || startMs(a) - startMs(b)
+    || a.title.localeCompare(b.title, "ko"));
+}
+// 오늘 칸이 화면 밖(월말 아래쪽 주)이면 스크롤해서 보이게
+function revealToday() {
+  const c = $("#grid .cell.today");
+  if (c) c.scrollIntoView({ block: "nearest" });
 }
 
 function render() {
@@ -674,7 +682,7 @@ async function moveRecurring(ev, to, days) {
 // 'N개 더' → 그 날짜 칸 옆에 붙는 작은 창
 let popDay = null;
 // 주 펼치기: 기본은 allWeeksOpen(모든 달 공통), fullWeeks 는 그 반대로 바꾼 주 (그 주 일요일 날짜)
-let allWeeksOpen = store.get("allWeeksOpen", false);
+let allWeeksOpen = store.get("allWeeksOpen", true);   // 처음에는 모든 주 펼치기
 let fullWeeks = new Set(store.get("fullWeeks", []));
 const weekOpen = (wk) => allWeeksOpen !== fullWeeks.has(wk);
 function openDayPop(key) {
@@ -799,7 +807,7 @@ async function refreshStatus() {
   else {
     box.hidden = false;
     const msg = {
-      no_credentials: "credentials.json 이 없습니다. 구글_연결_방법.md 참고",
+      no_credentials: "구글 연결 전",
       disconnected: "구글 계정 연결 전",
       connecting: "브라우저에서 구글 로그인을 마쳐주세요",
       expired: "구글 로그인이 만료됐어요. 다시 연결해 주세요",
@@ -807,9 +815,9 @@ async function refreshStatus() {
       connected: "오류: " + (g.error || ""),
     }[g.state] || g.state;
     box.replaceChildren(el("span", null, msg));
-    if (g.state !== "connecting" && g.state !== "no_credentials") {
+    if (g.state !== "connecting") {
       const b = el("button", "btn ghost", "구글 연결"); b.type = "button";
-      b.onclick = async () => { await api("/api/google/connect", { method: "POST" }); refreshStatus(); };
+      b.onclick = () => window.connectGoogle();
       box.append(b);
     }
   }
@@ -1194,7 +1202,7 @@ function openAdd(day) {
   syncFormKind(); renderAttachments();
   original = formValues();
   $("#form-err").textContent = "";
-  $("#dup-btn").hidden = true; $("#tpl-btn").hidden = false;
+  $("#dup-btn").hidden = true; $("#tpl-btn").hidden = false; $("#gcopy-btn").hidden = true;
   $("#dlg").showModal();
   f.title.focus();
 }
@@ -1212,10 +1220,51 @@ $("#dup-btn").onclick = () => {
   $("#dlg-note").hidden = true; $("#open-origin").hidden = true; $("#delete").hidden = true;
   setFormEnabled(true); syncFormKind(); renderAttachments();
   original = null;
-  $("#dup-btn").hidden = true; $("#tpl-btn").hidden = false;
+  $("#dup-btn").hidden = true; $("#tpl-btn").hidden = false; $("#gcopy-btn").hidden = true;
   toast("복제했어요 · 날짜를 바꾸고 저장하면 새 일정으로 추가돼요");
   f.date.focus();
 };
+// ---------- 네이버 일정 → 구글 캘린더에 복제 ----------
+// 창에 보이는 내용 그대로 구글에 새 일정으로 만든다 (네이버 일정은 그대로). 반복 일정이면 반복 규칙도 같이
+const googleTargets = () => calendars.filter((c) => c.source === "google" && c.writable);
+const gcopyPop = $("#gcopy-pop");
+$("#gcopy-btn").onclick = (e) => {
+  e.stopPropagation();
+  if (!gcopyPop.hidden) { gcopyPop.hidden = true; return; }
+  tplPop.hidden = true;
+  gcopyPop.innerHTML = "";
+  gcopyPop.append(el("div", "tpl-title", "구글 캘린더에 복제"));
+  for (const c of googleTargets()) {
+    const b = el("button", "tpl-item gcopy-item"); b.type = "button";
+    const dot = el("span", "gcopy-dot"); dot.style.background = calColors["google|" + c.id] || c.color;
+    b.append(dot, el("span", "n", c.name));
+    b.onclick = () => copyToGoogle(c);
+    gcopyPop.append(b);
+  }
+  gcopyPop.hidden = false;
+};
+document.addEventListener("click", (e) => { if (!gcopyPop.hidden && !e.target.closest("#gcopy-pop, #gcopy-btn")) gcopyPop.hidden = true; });
+$("#dlg").addEventListener("close", () => { gcopyPop.hidden = true; });
+async function copyToGoogle(cal) {
+  gcopyPop.hidden = true;
+  const v = formValues(), rep = !!(editing?.series && f.repeat.value);
+  if (!v.allDay && (v.endDate || v.date) === v.date && tfStart.toMin(v.endTime) <= tfStart.toMin(v.startTime)) {
+    $("#form-err").textContent = "종료 시간이 시작 시간보다 늦어야 합니다"; return;
+  }
+  const body = {
+    source: "google", calendarId: cal.id, title: v.title, date: v.date, endDate: v.endDate || null, allDay: v.allDay,
+    startTime: v.startTime, endTime: v.endTime, location: v.location, memo: v.memo, alarms: alarmMinutes(),
+    ...(rep ? { ...repeatBody(), ...seriesDates(editing, v) } : {}),   // 반복이면 첫 일정 날짜부터
+  };
+  $("#gcopy-btn").disabled = true;
+  try {
+    await api("/api/events", { method: "POST", body: JSON.stringify(body) });
+    toast(`구글 '${cal.name}'에 복제했어요${rep ? " (반복 일정 전체)" : ""}`);
+    invalidateMonths(); loadEvents();
+  } catch (err) { $("#form-err").textContent = "구글에 복제하지 못했어요: " + err.message; }
+  finally { $("#gcopy-btn").disabled = false; }
+}
+
 // 달력에서 Ctrl 을 누른 채 끌어 놓으면: 그 날짜로 복사
 async function copyEvent(ev, from, to) {
   const days = Math.round((parseYmd(to) - parseYmd(from)) / 86400000);
@@ -1337,6 +1386,7 @@ async function openEdit(ev) {
   original = formValues();
   $("#form-err").textContent = "";
   $("#dup-btn").hidden = false; $("#tpl-btn").hidden = true;
+  $("#gcopy-btn").hidden = !(ev.source === "naver" && googleTargets().length);
   $("#dlg").showModal();
 }
 
@@ -1789,7 +1839,7 @@ $("#span-multi").onchange = () => { store.set("spanMulti", $("#span-multi").chec
 $("#done-last").onchange = () => { store.set("doneLast", $("#done-last").checked); render(); };
 $("#prev").onclick = () => { view.setMonth(view.getMonth() - 1); loadEvents({ fresh: false }); };
 $("#next").onclick = () => { view.setMonth(view.getMonth() + 1); loadEvents({ fresh: false }); };
-$("#today").onclick = () => { view = new Date(); view.setDate(1); selected = ymd(new Date()); loadEvents({ fresh: false }); };
+$("#today").onclick = async () => { view = new Date(); view.setDate(1); selected = ymd(new Date()); revealToday(); await loadEvents({ fresh: false }); revealToday(); };
 $("#add").onclick = () => openAdd();
 $("#day-add").onclick = () => openAdd(selected);
 // 키보드: 달력에서 ←/→ 이전·다음 달, T 오늘, N 새 일정 (입력 칸·창이 열려 있지 않을 때)
@@ -1864,6 +1914,7 @@ saveSettingsSoon();   // 이 PC 의 현재 설정을 서버에도 한 번 남긴
   const calsP = loadCalendars(), statusP = refreshStatus();
   try { await loadEvents(); await calsP; await statusP; } catch (e) { console.warn(e); }
   render();
+  revealToday();
   // 트레이에 숨었거나 다른 창에 가려 안 보일 때는 쉰다 (다시 보이면 바로 새로)
   setInterval(() => { if (!pageHidden()) refreshStatus(); }, 3000);
   setInterval(() => { if (!pageHidden()) { alarmList.at = 0; loadEvents(); } }, 2 * 60 * 1000);   // 구글은 2분마다 새로

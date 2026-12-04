@@ -17,6 +17,8 @@ from fastapi.responses import FileResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from . import updater
+from .accounts import Accounts
 from .google_cal import Google
 from .holidays import Holidays
 from .naver import Naver
@@ -27,9 +29,12 @@ from .paths import API_VERSION, ROOT, STATIC  # noqa: E402  (폴더 위치 · �
 load_dotenv(ROOT / ".env")
 
 store = Store(ROOT / "data" / "cache.db")
+accounts = Accounts(ROOT)
 naver = None
-if os.getenv("NAVER_ID") and os.getenv("NAVER_APP_PASSWORD"):
-    naver = Naver(os.getenv("NAVER_ID").strip(), os.getenv("NAVER_APP_PASSWORD").strip(), store)
+if accounts.naver():
+    naver = Naver(*accounts.naver(), store)
+if accounts.gemini():
+    os.environ["GEMINI_API_KEY"] = accounts.gemini()   # AI 기능(ai_parse · ai_title)이 이 값을 읽는다
 google = Google(ROOT, store)
 holidays = Holidays(ROOT / "data" / "holidays.json", os.getenv("DATA_GO_KR_KEY"))
 
@@ -153,6 +158,7 @@ def _start():
         threading.Thread(target=watchdog, daemon=True).start()
     threading.Thread(target=sync_loop, daemon=True).start()
     threading.Thread(target=holidays.loop, daemon=True).start()
+    threading.Thread(target=updater.loop, daemon=True).start()
     threading.Thread(target=warmup, daemon=True).start()
     write_token_file()
 
@@ -189,11 +195,13 @@ def favicon():
 
 @app.get("/api/status")
 def status():
-    if google.status["state"] == "no_credentials" and google.cred_file.exists():
+    if google.status["state"] == "no_credentials" and google.cred_file:
         google.status["state"] = "disconnected"
     return {
         "naver": naver.status if naver else {"state": "no_credentials"},
-        "google": google.status,
+        "google": {**google.status, "ownClient": google.user_cred_file.is_file(), "hasClient": bool(google.cred_file)},
+        "feeds": google.feeds.public(),
+        "naverId": accounts.naver()[0] if accounts.naver() else "",
         "version": API_VERSION,
         "appAlarms": alarms.on_new is not None,   # 프로그램이 알림을 맡고 있으면 화면은 알림을 띄우지 않는다
     }
@@ -202,14 +210,141 @@ def status():
 @app.post("/api/naver/sync")
 def naver_sync():
     if not naver:
-        raise HTTPException(400, ".env 에 네이버 계정이 없습니다.")
+        raise HTTPException(400, "네이버 계정이 연결되어 있지 않습니다.")
     threading.Thread(target=naver.sync, daemon=True).start()
+    return {"ok": True}
+
+
+class NaverLogin(BaseModel):
+    id: str
+    password: str
+
+
+@app.post("/api/naver/login")
+def naver_login(req: NaverLogin):
+    """네이버 아이디 + 앱 비밀번호를 확인(CalDAV 로 캘린더 목록 읽기)하고, 되면 저장해서 바로 동기화."""
+    global naver
+    uid = req.id.strip().removesuffix("@naver.com")
+    pw = req.password.replace(" ", "").strip()
+    if not uid or not pw:
+        raise HTTPException(400, "아이디와 앱 비밀번호를 모두 넣어 주세요.")
+    probe = Naver(uid, pw, store)
+    try:
+        probe.discover()
+    except Exception as e:
+        code = getattr(getattr(e, "response", None), "status_code", None)
+        if code in (401, 403):
+            raise HTTPException(400, "로그인되지 않았어요. 네이버 로그인 비밀번호가 아니라 '애플리케이션 비밀번호'를 넣었는지, "
+                                     "아이디가 맞는지 확인해 주세요.")
+        raise HTTPException(502, f"네이버에 연결하지 못했어요 ({type(e).__name__}). 인터넷 연결을 확인하고 다시 해 보세요.")
+    if naver and naver.s.auth[0] != uid:   # 다른 계정으로 바꾸면 이전 계정의 저장본을 비운다
+        _clear_naver_cache()
+    accounts.save_naver(uid, pw)
+    naver = probe
+    threading.Thread(target=naver.sync, daemon=True).start()
+    return {"ok": True, "id": uid}
+
+
+def _clear_naver_cache():
+    for t in ("naver_event", "naver_cal", "naver_done"):
+        store.x(f"DELETE FROM {t}")
+
+
+@app.post("/api/naver/logout")
+def naver_logout():
+    global naver
+    accounts.forget_naver()
+    naver = None
+    _clear_naver_cache()
+    return {"ok": True}
+
+
+class GeminiKey(BaseModel):
+    key: str = ""
+
+
+@app.get("/api/ai/key")
+def ai_key_get():
+    k = accounts.gemini()
+    return {"set": bool(k), "hint": ("…" + k[-4:]) if k else ""}
+
+
+@app.post("/api/ai/key")
+def ai_key_set(req: GeminiKey):
+    key = req.key.strip()
+    if key and not re.fullmatch(r"[\w\-]{20,100}", key):
+        raise HTTPException(400, "API 키 모양이 아니에요. Google AI Studio 에서 만든 키를 그대로 붙여 넣어 주세요.")
+    accounts.save_gemini(key)
+    if key:
+        os.environ["GEMINI_API_KEY"] = key
+    else:
+        os.environ.pop("GEMINI_API_KEY", None)
+    return {"ok": True}
+
+
+@app.get("/api/update")
+def update_state():
+    return updater.state
+
+
+@app.post("/api/update/check")
+def update_check():
+    return updater.check()
+
+
+@app.post("/api/update/install")
+def update_install():
+    try:
+        updater.install()
+    except Exception as e:
+        raise HTTPException(400, f"업데이트하지 못했어요: {e}")
     return {"ok": True}
 
 
 @app.post("/api/google/connect")
 def google_connect():
+    if not google.cred_file:
+        raise HTTPException(400, "구글 연결 파일(credentials.json)이 없습니다.")
     threading.Thread(target=google.connect, daemon=True).start()
+    return {"ok": True}
+
+
+class FeedAdd(BaseModel):
+    url: str
+
+
+@app.post("/api/google/feeds")
+def feed_add(req: FeedAdd):
+    """공유 링크 · iCal 주소로 읽기 전용 캘린더 추가 (로그인 필요 없음)."""
+    try:
+        return google.feeds.add(req.url)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.delete("/api/google/feeds/{fid}")
+def feed_remove(fid: str):
+    google.feeds.remove(fid)
+    return {"ok": True}
+
+
+class GoogleClient(BaseModel):
+    json: str
+
+
+@app.post("/api/google/client")
+def google_client(req: GoogleClient):
+    """직접 만든 OAuth 클라이언트(credentials.json) 내용을 저장 — 프로그램에 기본 클라이언트가 없을 때."""
+    try:
+        google.save_client(req.json)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {"ok": True}
+
+
+@app.post("/api/google/disconnect")
+def google_disconnect():
+    google.disconnect()
     return {"ok": True}
 
 
