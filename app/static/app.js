@@ -815,11 +815,9 @@ async function refreshStatus() {
       connected: "오류: " + (g.error || ""),
     }[g.state] || g.state;
     box.replaceChildren(el("span", null, msg));
-    if (g.state !== "connecting") {
-      const b = el("button", "btn ghost", "구글 연결"); b.type = "button";
-      b.onclick = () => window.connectGoogle();
-      box.append(b);
-    }
+    const b = el("button", "btn ghost", g.state === "connecting" ? "다시 시도" : "구글 연결"); b.type = "button";
+    b.onclick = () => window.connectGoogle();
+    box.append(b);
   }
   const sig = n.state + g.state;
   if (refreshStatus._prev && refreshStatus._prev !== sig && n.state !== "syncing") { await loadCalendars(); await loadEvents(); }

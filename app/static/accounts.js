@@ -29,7 +29,7 @@
         naverOn ? [["계정 바꾸기", openNaver, true], ["연결 해제", disconnectNaver, true]] : [["네이버 연결", openNaver]]),
       row("구글", googleOn ? (g.state === "expired" ? "로그인이 만료됐어요" : "연결됨") : g.state === "connecting" ? "브라우저에서 로그인을 마쳐 주세요" : "연결 전", g.state === "connected",
         googleOn ? [[g.state === "expired" ? "다시 연결" : "다시 로그인", connectGoogle, g.state !== "expired"], ["연결 해제", disconnectGoogle, true]]
-                 : g.state === "connecting" ? [] : [["구글 연결", connectGoogle]]),
+                 : g.state === "connecting" ? [["다시 시도", connectGoogle, true]] : [["구글 연결", connectGoogle]]),
     );
     const feeds = st.feeds || [];
     const fr = el("div", "acct-row");

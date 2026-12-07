@@ -18,7 +18,7 @@ from zoneinfo import ZoneInfo
 from google.auth.exceptions import RefreshError
 from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
-from google_auth_oauthlib.flow import InstalledAppFlow
+from google_auth_oauthlib.flow import InstalledAppFlow, WSGITimeoutError
 from googleapiclient.discovery import build
 
 from .feeds import Feeds
@@ -26,6 +26,7 @@ from .paths import BUNDLED_GOOGLE_CLIENT
 from .store import series_done, set_series_done
 
 KST = ZoneInfo("Asia/Seoul")
+LOGIN_TIMEOUT = 300   # 초. 브라우저 로그인을 기다리는 시간
 SCOPES = [
     "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
     "https://www.googleapis.com/auth/calendar.events",
@@ -45,6 +46,8 @@ def html_to_text(s: str) -> str:
 
 
 class Google:
+    _attempt = 0   # 몇 번째 로그인 시도인지
+
     def __init__(self, root: Path, store):
         self.user_cred_file = root / "credentials.json"   # 사용자가 직접 만든 클라이언트 (있으면 우선)
         self.token_file = root / "data" / "token.json"
@@ -86,6 +89,7 @@ class Google:
 
     def disconnect(self):
         """이 PC 에서 구글 로그인 정보를 지운다 (구글 계정과 일정은 그대로)."""
+        self._attempt += 1
         with self._lock:
             self._creds = None
         self.token_file.unlink(missing_ok=True)
@@ -114,11 +118,19 @@ class Google:
         if not self.cred_file:
             self.status.update(state="no_credentials", error=None)
             return
+        self._attempt += 1
+        mine = self._attempt   # 다시 시도하면 앞선 시도의 결과는 버린다
+        before = self.status["state"]
+        if before == "connecting":
+            before = "connected" if self._creds is not None else "disconnected"
         try:
             self.status.update(state="connecting", error=None)
             flow = InstalledAppFlow.from_client_secrets_file(str(self.cred_file), SCOPES)
-            creds = flow.run_local_server(port=0, open_browser=True, prompt="consent",
+            # 구글이 차단 화면을 보여 주거나 창을 닫으면 아무 응답도 오지 않는다 → 기다리는 시간을 정해 둔다
+            creds = flow.run_local_server(port=0, open_browser=True, prompt="consent", timeout_seconds=LOGIN_TIMEOUT,
                                           success_message="연결되었습니다. 이 창을 닫고 대시보드로 돌아가세요.")
+            if mine != self._attempt:
+                return
             self.token_file.parent.mkdir(parents=True, exist_ok=True)
             self.token_file.write_text(creds.to_json(), encoding="utf-8")
             with self._lock:
@@ -126,7 +138,14 @@ class Google:
             self._cals_cache = (0.0, [])
             self.status.update(state="connected", error=None)
         except Exception as e:
-            self.status.update(state="error", error=f"{type(e).__name__}: {e}")
+            if mine != self._attempt:
+                return
+            if self._creds is not None:   # 이미 로그인돼 있었다면 그 상태 그대로
+                self.status.update(state=before, error=None)
+            elif isinstance(e, WSGITimeoutError):
+                self.status.update(state="error", error="구글 로그인이 끝나지 않았어요. 다시 연결해 주세요")
+            else:
+                self.status.update(state="error", error=f"{type(e).__name__}: {e}")
 
     # ---------- 저장본: 인터넷이 안 될 때 보여 줄 마지막으로 받은 것 ----------
     offline = None   # 저장본을 보여 줬으면 그 저장 시각 (timestamp)
