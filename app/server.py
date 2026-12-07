@@ -272,7 +272,7 @@ def ai_key_get():
 @app.post("/api/ai/key")
 def ai_key_set(req: GeminiKey):
     key = req.key.strip()
-    if key and not re.fullmatch(r"[\w\-]{20,100}", key):
+    if key and not re.fullmatch(r"[A-Za-z0-9_.\-]{20,500}", key):   # 새 키는 'AQ.…' 처럼 점이 있고 더 길 수 있다
         raise HTTPException(400, "API 키 모양이 아니에요. Google AI Studio 에서 만든 키를 그대로 붙여 넣어 주세요.")
     accounts.save_gemini(key)
     if key:
