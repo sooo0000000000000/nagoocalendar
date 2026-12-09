@@ -113,7 +113,7 @@ function paletteGrid(selected, onPick, { pickUnnamed = false } = {}) {
   return grid;
 }
 
-const colorOf = (ev) => (ev.category ? catColor(ev.category) : calColors[calKey(ev)] || ev.color);
+const colorOf = (ev) => (ev.category ? catColor(ev.category) : ev.eventColor || calColors[calKey(ev)] || ev.color);
 
 // 링크로 열어도 되는 주소만 (javascript: 같은 주소는 막는다)
 function safeUrl(u) {
@@ -947,7 +947,14 @@ function fillCalendarSelect(ev) {
   }
 }
 
-// 범주: 제목 왼쪽 동그라미를 누르면 네이버와 같은 팔레트가 열린다
+// 구글 일정 색 (API 의 colorId · 색은 구글 캘린더 화면과 같게)
+const GOOGLE_COLORS = [["11", "토마토", "#d50000"], ["4", "연분홍", "#e67c73"], ["6", "귤색", "#f4511e"], ["5", "바나나", "#f6bf26"],
+  ["2", "세이지", "#33b679"], ["10", "바질", "#0b8043"], ["7", "공작", "#039be5"], ["9", "블루베리", "#3f51b5"],
+  ["1", "라벤더", "#7986cb"], ["3", "포도", "#8e24aa"], ["8", "흑연", "#616161"]];
+let formColor = "";
+const googleColor = (id) => GOOGLE_COLORS.find((c) => c[0] === id);
+const formSource = () => (f.cal.value || "").split(String.fromCharCode(0))[0];
+// 범주: 제목 왼쪽 동그라미를 누르면 네이버와 같은 팔레트가 열린다 (구글 캘린더면 구글 일정 색)
 let formCat = "";
 const catValue = () => formCat;
 function calColorOfForm() {
@@ -957,16 +964,40 @@ function calColorOfForm() {
 }
 function fillCategoryChips(current) {   // (이름은 예전 그대로) 범주 값과 동그라미를 맞춘다
   formCat = current || "";
-  const dot = $("#cat-dot");
-  dot.style.setProperty("--c", formCat ? catColor(formCat) : calColorOfForm());
-  dot.classList.toggle("none", !formCat);
-  dot.title = formCat ? `범주: ${catName(formCat)}` : "범주 없음 (캘린더 색)";
+  paintDot();
+}
+function paintDot() {
+  const dot = $("#cat-dot"), g = formSource() === "google", gc = g ? googleColor(formColor) : null;
+  dot.style.setProperty("--c", gc ? gc[2] : !g && formCat ? catColor(formCat) : calColorOfForm());
+  dot.classList.toggle("none", g ? !gc : !formCat);
+  dot.title = g ? (gc ? `일정 색: ${gc[1]}` : "일정 색: 기본 (캘린더 색)") : formCat ? `범주: ${catName(formCat)}` : "범주 없음 (캘린더 색)";
   dot.setAttribute("aria-label", dot.title + " · 바꾸기");
   $("#cat-pop").hidden = true;
+}
+function fillGoogleColor(id) { formColor = id || ""; paintDot(); }
+function googlePalette() {
+  const box = el("div", "gpal");
+  for (const [id, name, hex] of GOOGLE_COLORS) {
+    const b = el("button", "gpal-cell" + (formColor === id ? " on" : "")); b.type = "button";
+    b.style.setProperty("--c", hex); b.title = name; b.setAttribute("aria-label", name); b.setAttribute("aria-pressed", String(formColor === id));
+    b.onclick = () => fillGoogleColor(id);
+    box.append(b);
+  }
+  return box;
 }
 function openCatPop() {
   if ($("#cat-dot").disabled) return;
   const pop = $("#cat-pop"); pop.innerHTML = "";
+  const g = formSource() === "google";
+  pop.classList.toggle("google", g);
+  if (g) {
+    const base = el("button", "pal-none" + (formColor ? "" : " on"), "기본 (캘린더 색)"); base.type = "button";
+    base.onclick = () => fillGoogleColor("");
+    pop.append(googlePalette(), base);
+    pop.hidden = false;
+    pop.querySelector(".gpal-cell.on, .pal-none")?.focus();
+    return;
+  }
   const none = el("button", "pal-none" + (formCat ? "" : " on"), "범주 없음 (캘린더 색)"); none.type = "button";
   none.onclick = () => fillCategoryChips("");
   pop.append(none, paletteGrid(formCat, (n) => fillCategoryChips(n)));
@@ -1142,9 +1173,10 @@ for (const x of [f.date, f.allDay]) x.addEventListener("change", () => { if (f.r
 
 function syncFormKind() {
   const src = f.cal.value.split("\u0000")[0];
-  // 범주는 네이버 일정만. 구글이면 동그라미는 캘린더 색만 보여 준다
-  $("#cat-dot").disabled = src !== "naver" || (editing && !editing.canEdit);
+  // 동그라미: 네이버는 범주, 구글은 일정 색
+  $("#cat-dot").disabled = !!(editing && !editing.canEdit);
   if (src !== "naver") formCat = "";
+  if (src !== "google") formColor = "";
   fillCategoryChips(formCat);
   $("#attach-box").hidden = src !== "naver" && !(editing?.attachments?.length);
   $("#attach-hint").hidden = src !== "naver";
@@ -1174,7 +1206,7 @@ function formValues() {
   return {
     title: f.title.value, date: f.date.value, endDate: f.endDate.value, allDay: f.allDay.checked,
     startTime: tfStart.get(), endTime: tfEnd.get(), location: f.location.value, memo: f.memo.value,
-    cat: catValue(), cal: f.cal.value, alarms: alarmMinutes().join(","), repeat: repeatValue(),
+    cat: catValue(), color: formColor, cal: f.cal.value, alarms: alarmMinutes().join(","), repeat: repeatValue(),
     rule: JSON.stringify(repeatBody()),   // 반복 규칙만 (날짜·시간이 바뀌어도 그대로인 값)
   };
 }
@@ -1195,6 +1227,7 @@ function openAdd(day) {
   const startH = f.date.value === ymd(now) ? Math.min(now.getHours() + 1, 23) : 9;
   tfStart.set(`${pad(startH)}:00`); tfEnd.set(`${pad(Math.min(startH + 1, 23))}:${startH === 23 ? "59" : "00"}`);
   rememberTimes();
+  formColor = "";
   fillCalendarSelect(null); fillCategoryChips("");
   setFormEnabled(true);
   syncFormKind(); renderAttachments();
@@ -1208,10 +1241,11 @@ function openAdd(day) {
 // ---------- 일정 복제 ----------
 // 보고 있는 일정 내용 그대로 '새 일정'으로 바꾼다 (날짜만 고쳐서 저장하면 추가)
 $("#dup-btn").onclick = () => {
-  const cal = f.cal.value, cat = catValue(), alarms = alarmMinutes();
+  const cal = f.cal.value, cat = catValue(), color = formColor, alarms = alarmMinutes();
   editing = null;
   fillCalendarSelect(null);
   if ([...f.cal.options].some((o) => o.value === cal && !o.disabled)) f.cal.value = cal;
+  formColor = color;
   fillCategoryChips(cat || "");
   setAlarmRows(alarms);
   $("#dlg-kicker").textContent = "새 일정 (복제)";
@@ -1273,6 +1307,7 @@ async function copyEvent(ev, from, to) {
       source: ev.source, calendarId: ev.calendarId, title: ev.title, ...shiftBody(ev, days),
       location: ev.location || "", memo: ev.memo || "", alarms: ev.alarms || [],
       category: ev.source === "naver" && ev.category ? { color: ev.category } : null,
+      colorId: ev.source === "google" ? ev.colorId || null : null,
     }) });
     selected = to; invalidateMonths(); await loadEvents();
     toast(`'${ev.title}' 일정을 ${parseYmd(to).getMonth() + 1}월 ${parseYmd(to).getDate()}일에 복사했어요`);
@@ -1303,7 +1338,7 @@ function renderTplPop() {
     const days = v.endDate && v.date ? Math.max(0, Math.round((parseYmd(v.endDate) - parseYmd(v.date)) / 86400000)) : 0;
     const list2 = store.get("eventTemplates", []).filter((t) => t.name !== name.trim());
     list2.push({ name: name.trim(), title: v.title, allDay: v.allDay, startTime: v.startTime, endTime: v.endTime, days,
-      location: v.location, memo: v.memo, cal: v.cal, cat: v.cat || "", alarms: alarmMinutes() });
+      location: v.location, memo: v.memo, cal: v.cal, cat: v.cat || "", color: v.color || "", alarms: alarmMinutes() });
     store.set("eventTemplates", list2); renderTplPop();
     toast(`'${name.trim()}' 템플릿을 저장했어요`);
   };
@@ -1317,6 +1352,7 @@ function applyTemplate(t) {
   rememberTimes();
   f.location.value = t.location || ""; f.memo.value = t.memo || "";
   if (t.cal && [...f.cal.options].some((o) => o.value === t.cal && !o.disabled)) f.cal.value = t.cal;
+  formColor = t.color || "";
   fillCategoryChips(t.cat || "");
   setAlarmRows(t.alarms || []);
   syncFormKind();
@@ -1352,6 +1388,7 @@ async function openEdit(ev) {
   $("#dlg-kicker").textContent = `${ev.source === "naver" ? "네이버" : "구글"} · ${ev.calendarName}`;
   f.title.value = ev.title;
   fillCalendarSelect(ev);
+  formColor = ev.colorId || "";
   fillCategoryChips(ev.category || "");
   // 반복 일정도 누른 그 날짜로 보여 준다. '반복 전체'로 바꾸면 원본(첫 일정)을 같은 만큼 옮긴다
   const occ = formDates(ev);
@@ -1556,6 +1593,7 @@ f.onsubmit = async (e) => {
         startTime: v.startTime, endTime: v.endTime, location: v.location, memo: v.memo,
         alarms: alarmMinutes(), ...repeatBody(),
         category: source === "naver" ? cat : null,
+        colorId: source === "google" ? v.color || null : null,
       }) });
       store.set("lastCal", f.cal.value);
       toast(`${source === "naver" ? "네이버" : "구글"}에 추가했습니다`);
@@ -1566,6 +1604,7 @@ f.onsubmit = async (e) => {
       if (v.location !== original.location) ob.location = v.location;
       if (v.memo !== original.memo) ob.memo = v.memo;
       if (v.alarms !== original.alarms) ob.alarms = alarmMinutes();
+      if (source === "google" && v.color !== original.color) { ob.setColor = true; ob.colorId = v.color || null; }
       await api(`/api/events?id=${encodeURIComponent(editing.id)}`, { method: "PATCH", body: JSON.stringify(ob) });
       if (v.cat !== original.cat) await api(`/api/events?id=${encodeURIComponent(editing.id)}`, { method: "PATCH", body: JSON.stringify({ setCategory: true, category: cat, series: true }) });
       toast("이 날짜만 바꿨습니다");
@@ -1578,6 +1617,7 @@ f.onsubmit = async (e) => {
         Object.assign(body, { date: v.date, endDate: v.endDate || null, allDay: v.allDay, startTime: v.startTime, endTime: v.endTime });
       }
       if (v.cat !== original.cat) { body.setCategory = true; body.category = cat; }
+      if (editing.source === "google" && source === "google" && v.color !== original.color) { body.setColor = true; body.colorId = v.color || null; }
       if (v.alarms !== original.alarms) body.alarms = alarmMinutes();
       if (editing.series) body.series = true;
       if (v.repeat !== original.repeat) {   // (반복 전체: 날짜를 옮기면 규칙도 그 날짜에 맞추어 다시 정한다)
@@ -1599,6 +1639,7 @@ f.onsubmit = async (e) => {
         if (source !== editing.source) Object.assign(body, {
           title: v.title, date: v.date, endDate: v.endDate || null, allDay: v.allDay, startTime: v.startTime,
           endTime: v.endTime, location: v.location, memo: v.memo, alarms: alarmMinutes(), category: source === "naver" ? cat : null,
+          colorId: source === "google" ? v.color || null : null,
         });
       }
       if (!Object.keys(body).length) { $("#dlg").close(); return; }
@@ -1980,6 +2021,14 @@ const FONT_PRESETS = {
     name: "JoseonGulim",
     css: "@font-face {\n    font-family: 'JoseonGulim';\n    src: url('https://cdn.jsdelivr.net/gh/projectnoonnu/noonfonts_20-04@1.0/ChosunGu.woff') format('woff');\n    font-weight: normal;\n    font-display: swap;\n}",
   },
+  jeonnam: {
+    name: "PureJeonnam",
+    css: "@font-face {\n    font-family: 'PureJeonnam';\n    src: url('https://cdn.jsdelivr.net/gh/projectnoonnu/noonfonts_two@1.0/PureunJeonnam.woff') format('woff');\n    font-weight: normal;\n    font-display: swap;\n}",
+  },
+  ilsan: {
+    name: "GoyangIlsan",
+    css: "@font-face {\n    font-family: 'GoyangIlsan';\n    src: url('https://cdn.jsdelivr.net/gh/projectnoonnu/noonfonts_one@1.0/GoyangIlsan.woff') format('woff');\n    font-weight: normal;\n    font-display: swap;\n}",
+  },
 };
 const fontNameFromCss = (css) => (css.match(/font-family\s*:\s*['"]?([^'";]+)['"]?/i) || [])[1]?.trim() || "";
 function applyFont(css, name) {
@@ -2002,9 +2051,17 @@ const userFonts = () => store.get("userFonts", []);
   store.set("fontPreset", "user:" + label); store.set("fontName", family);
   applyFont(css, family);
 })();
+(() => {   // '내 글꼴'로 넣어 둔 것이 기본 글꼴이 되었으면 목록에서 빼고, 쓰던 중이면 기본 쪽을 고른 것으로
+  const builtin = Object.fromEntries(["jeonnam", "ilsan"].map((k) => [FONT_PRESETS[k].name, k]));
+  const dup = userFonts().filter((f) => builtin[f.family]);
+  if (!dup.length) return;
+  const used = dup.find((f) => "user:" + f.label === store.get("fontPreset", "default"));
+  store.set("userFonts", userFonts().filter((f) => !builtin[f.family]));
+  if (used) store.set("fontPreset", builtin[used.family]);
+})();
 function fillFontSelect() {
   const s = $("#font-preset"); s.innerHTML = "";
-  s.append(new Option("기본 (Pretendard)", "default"), new Option("조선굴림", "joseon"));
+  s.append(new Option("기본 (Pretendard)", "default"), new Option("조선굴림", "joseon"), new Option("푸른전남체", "jeonnam"), new Option("고양일산체", "ilsan"));
   const mine = userFonts();
   if (mine.length) {
     const g = document.createElement("optgroup"); g.label = "내 글꼴";

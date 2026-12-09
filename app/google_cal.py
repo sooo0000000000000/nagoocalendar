@@ -26,6 +26,9 @@ from .paths import BUNDLED_GOOGLE_CLIENT
 from .store import series_done, set_series_done
 
 KST = ZoneInfo("Asia/Seoul")
+# 일정 색: 구글 API 의 colorId 1~11. 색 값은 구글 캘린더 웹 화면에 보이는 것 (API 의 colors() 값은 옛 연한 색)
+EVENT_COLORS = {"1": "#7986cb", "2": "#33b679", "3": "#8e24aa", "4": "#e67c73", "5": "#f6bf26", "6": "#f4511e",
+                "7": "#039be5", "8": "#616161", "9": "#3f51b5", "10": "#0b8043", "11": "#d50000"}
 LOGIN_TIMEOUT = 300   # 초. 브라우저 로그인을 기다리는 시간
 SCOPES = [
     "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
@@ -209,6 +212,8 @@ class Google:
             "calendarId": c["id"],
             "calendarName": c["name"],
             "color": c["color"],
+            "colorId": ev.get("colorId") if ev.get("colorId") in EVENT_COLORS else None,
+            "eventColor": EVENT_COLORS.get(ev.get("colorId")),   # 일정에 따로 정한 색 (없으면 캘린더 색)
             "category": None,
             "title": ev.get("summary", "(제목 없음)"),
             "location": ev.get("location", ""),
@@ -327,7 +332,7 @@ class Google:
         return {"useDefault": False, "overrides": [{"method": "popup", "minutes": m} for m in mins]}
 
     def create(self, cal_id: str, title: str, start, end, all_day: bool, location: str = "",
-               alarms: list[int] | None = None, memo: str = "", rrule: str | None = None):
+               alarms: list[int] | None = None, memo: str = "", rrule: str | None = None, color_id: str | None = None):
         cal = next((c for c in self.calendars() if c["id"] == cal_id), None)
         if cal is None or not cal["writable"]:
             raise ValueError("쓰기 권한이 없는 구글 캘린더입니다.")
@@ -338,11 +343,19 @@ class Google:
         if memo:
             body["description"] = memo
         body["reminders"] = self._reminders(alarms or [])
+        if color_id:
+            body["colorId"] = self._color(color_id)
         if rrule:
             body["recurrence"] = [f"RRULE:{rrule}"]
         ev = self._service().events().insert(calendarId=cal_id, body=body).execute()
         self.invalidate()
         return ev["id"]
+
+    @staticmethod
+    def _color(color_id: str) -> str:
+        if color_id not in EVENT_COLORS:
+            raise ValueError("알 수 없는 일정 색입니다.")
+        return color_id
 
     def update(self, key: str, changes: dict):
         """바뀐 항목만 patch 한다 (나머지 필드는 구글에 그대로)."""
@@ -371,8 +384,14 @@ class Google:
             body["reminders"] = self._reminders(changes["alarms"])
         if "rrule" in changes:
             body["recurrence"] = [f"RRULE:{changes['rrule']}"] if changes["rrule"] else []
+        clear_color = "color" in changes and not changes["color"]
+        if "color" in changes:
+            body["colorId"] = self._color(changes["color"]) if changes["color"] else None
         if body:
-            self._service().events().patch(calendarId=cal_id, eventId=ev_id, body=body).execute()
+            events = self._service().events()
+            events.patch(calendarId=cal_id, eventId=ev_id, body=body).execute()
+            if clear_color:   # 구글 웹에서 색(라벨)을 정한 일정은 라벨도 떼어야 '기본'으로 돌아간다
+                events.patch(calendarId=cal_id, eventId=ev_id, body={"eventLabelId": ""}, eventLabelVersion=1).execute()
             self.invalidate()
 
     def delete(self, key: str, scope: str = "this") -> dict:

@@ -444,6 +444,8 @@ class EventReq(BaseModel):
     alarms: list[int] | None = None   # 알림 여러 개: 시작 몇 분 전 (0 = 정각)
     category: Category | None = None
     setCategory: bool = False        # 수정 때 범주를 바꾸는지 (None 으로 지우는 경우 포함)
+    colorId: str | None = None       # 구글 일정 색 (1~11, 없으면 캘린더 색)
+    setColor: bool = False           # 수정 때 구글 일정 색을 바꾸는지
     addAttachments: list[Attachment] = []
     repeat: str | None = None          # DAILY / WEEKLY / MONTHLY / YEARLY
     series: bool = False               # 반복 일정 전체 수정
@@ -553,7 +555,7 @@ def create(req: EventReq):
             if req.addAttachments:
                 raise ValueError("구글 일정에는 파일 첨부를 지원하지 않습니다.")
             return f"google|{req.calendarId}|" + google.create(req.calendarId, title, start, end, req.allDay, req.location or "", alarms_of(req),
-                          req.memo or "", rrule_of(req, start))
+                          req.memo or "", rrule_of(req, start), req.colorId)
         else:
             raise ValueError("캘린더를 선택하세요.")
     new_id = run(go)
@@ -586,6 +588,8 @@ def update(id: str, req: EventReq):
         check_attach(req.addAttachments)
         changes["addAttachments"] = [a.model_dump() for a in req.addAttachments]
     source, _, rest = id.partition("|")
+    if req.setColor and source == "google":
+        changes["color"] = req.colorId
 
     def go():
         if source == "naver" and naver:
@@ -627,7 +631,8 @@ def move_event(source, rest, tsrc, tcal, req: "EventReq"):
             naver.create(tcal, title, start, end, req.allDay, req.location or "", alarms_of(req), req.memo or "",
                          req.category.model_dump() if req.category else None)
         else:
-            google.create(tcal, title, start, end, req.allDay, req.location or "", alarms_of(req), req.memo or "")
+            google.create(tcal, title, start, end, req.allDay, req.location or "", alarms_of(req), req.memo or "",
+                          color_id=req.colorId)
         backup = naver.delete(rest, "all") if source == "naver" else google.delete(rest, "all")
     token = f"{datetime.now(KST):%Y%m%d-%H%M%S}-{uuid.uuid4().hex[:8]}"
     TRASH.mkdir(parents=True, exist_ok=True)

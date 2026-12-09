@@ -413,6 +413,12 @@ body.resizing { cursor: col-resize; user-select: none; }
   color: var(--text-2); box-shadow: inset 0 0 0 1px var(--line);
 }
 .pal-none:hover, .pal-none.on { background: var(--raised); color: var(--text); }
+/* 구글 일정 색 */
+.cat-pop.google { width: 232px; }
+.gpal { display: grid; grid-template-columns: repeat(6, 24px); gap: 10px; justify-content: center; margin-bottom: 10px; }
+.gpal-cell { width: 24px; height: 24px; border-radius: 50%; background: var(--c); }
+.gpal-cell.on { box-shadow: 0 0 0 2px var(--card), 0 0 0 4px var(--c); }
+.cat-pop.google .pal-none { margin-bottom: 0; text-align: center; }
 .pal-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 4px; }
 .pal-cell {
   display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 6px 0 4px; border-radius: 6px; min-width: 0;
@@ -606,7 +612,8 @@ body.resizing { cursor: col-resize; user-select: none; }
 .acct-name { font-size: 15px; }
 .acct-sub { font-size: 13px; line-height: 18px; }
 .acct-btns { flex: 0 1 auto; }
-#side .acct-row { flex-direction: column; align-items: stretch; }
+#side .acct-row { flex-direction: column; align-items: stretch; gap: 8px; }
+#side .acct-info { flex: 0 0 auto; }   /* 세로로 쌓을 때 140px 이 높이가 되지 않게 */
 #side .acct-btns { justify-content: flex-start; }
 #side .hint { overflow-wrap: anywhere; }
 

@@ -87,7 +87,7 @@ class AlarmCenter:
                     key = f"{ev['id']}|{ev['start']}|{m}"
                     triggers.append((at.timestamp(), key, {
                         "key": key, "title": ev.get("title") or "(제목 없음)", "time": s.strftime("%H:%M"), "allDay": bool(ev.get("allDay")),
-                        "calendar": ev.get("calendarName", ""), "color": colors.get(key_cal) or ev.get("color") or "",
+                        "calendar": ev.get("calendarName", ""), "color": ev.get("eventColor") or colors.get(key_cal) or ev.get("color") or "",
                         "when": alarm_label(int(m)), "date": s.date().isoformat(),
                     }))
         self.triggers = triggers
