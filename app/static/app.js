@@ -2,7 +2,7 @@ const API_VERSION = 18;   // server.py 의 API_VERSION 과 같아야 한다
 const $ = (s) => document.querySelector(s);
 // 환경설정 키: 바뀌면 서버(data/settings.json)에도 저장해서 다른 PC 에서 이어 쓴다
 const SETTING_KEYS = ["hiddenCals", "calColors", "catSettings", "themeMode", "accent", "paper", "hideDone", "doneLast",
-  "notifyNaver", "notifyGoogle", "fullWeeks", "allWeeksOpen", "eventTemplates", "searchCals", "lastCal", "spanMulti", "defaultCal", "dayWidth", "kanban", "kanbanBoards", "kanbanBoard", "appView", "fontPreset", "fontCss", "fontName", "userFonts", "aiTitle", "aiPersonProp", "kbTocOpen", "kbTocW"];
+  "notifyNaver", "notifyGoogle", "fullWeeks", "allWeeksOpen", "eventTemplates", "searchCals", "lastCal", "spanMulti", "defaultCal", "dayWidth", "kanban", "kanbanBoards", "kanbanBoard", "appView", "fontPreset", "fontCss", "fontName", "userFonts", "aiTitle", "aiPersonProp", "kbTocOpen", "kbTocW", "mergeDup", "dupColor", "dupTime"];
 let saveTimer = null;
 function saveSettingsNow() {
   clearTimeout(saveTimer); saveTimer = null;
@@ -319,8 +319,7 @@ function visible(ev) {
 
 function indexByDay() {
   byDay = new Map();
-  for (const ev of events) {
-    if (!visible(ev)) continue;
+  for (const ev of mergeDups(events.filter(visible))) {
     for (const d of eventDays(ev)) {
       if (!byDay.has(d)) byDay.set(d, []);
       byDay.get(d).push(ev);
@@ -453,6 +452,28 @@ function checkbox(ev) {
   return cb;
 }
 
+// 합친 일정의 체크: 네이버·구글 두 일정을 함께 (한쪽만 완료면 가로줄 표시)
+function dupCheckbox(group) {
+  const cb = checkbox({ title: group.title, done: group.done, canToggle: group.dup.some((x) => x.canToggle) });
+  cb.indeterminate = !group.done && group.dup.some((x) => x.done);
+  cb.title = cb.indeterminate ? "한쪽만 완료 · 누르면 둘 다 완료" : "네이버·구글 두 일정을 함께 체크";
+  cb.onchange = async () => {
+    const done = cb.checked;
+    const targets = group.dup.filter((x) => x.canToggle && x.done !== done);
+    let scope;
+    if (targets.some((x) => x.recurring)) {
+      scope = await askScope({
+        title: `'${group.title}' 반복 일정을 ${done ? "완료로 표시" : "완료 해제"}할까요?`,
+        body: "반복 일정 완료는 이 프로그램에만 기록돼요 (네이버 · 구글 캘린더에는 보이지 않아요)",
+        thisLabel: "이 날짜만", allLabel: "반복 전체", danger: false,
+      });
+      if (!scope) { cb.checked = !done; return; }
+    }
+    for (const x of targets) await toggleDone(x, done, cb, x.recurring ? scope : undefined);
+  };
+  return cb;
+}
+
 // 하루 안의 일정: 네이버·구글 가리지 않고 종일 일정 먼저, 그다음 시작 시각 순 (완료를 아래로 두면 완료는 맨 아래)
 const startMs = (ev) => (ev.allDay ? 0 : new Date(ev.start).getTime());
 function sortDay(list) {
@@ -460,6 +481,67 @@ function sortDay(list) {
   return [...list].sort((a, b) => (doneLast ? a.done - b.done : 0) || b.allDay - a.allDay || startMs(a) - startMs(b)
     || a.title.localeCompare(b.title, "ko"));
 }
+// ---------- 네이버·구글에 같이 올린 일정 하나로 ----------
+// 같은 날 시작하고 제목이 같은 네이버 일정 1 + 구글 일정 1 을 한 짝으로 (시간은 달라도 된다. 짝이 여럿이면 시간이 가까운 것끼리)
+// 합친 것은 { ...색 기준 일정, 시각은 시간 기준 일정, dup: [원래 일정들] }
+function mergeDups(list) {
+  if (!$("#merge-dup").checked) return list;
+  const groups = new Map();
+  for (const ev of list) {
+    if (ev.source !== "naver" && ev.source !== "google") continue;
+    const k = eventDays(ev)[0] + "\n" + ev.title.trim().replace(/\s+/g, " ").toLowerCase();
+    if (!groups.has(k)) groups.set(k, { naver: [], google: [] });
+    groups.get(k)[ev.source].push(ev);
+  }
+  const merged = new Map(), skip = new Set();   // 네이버 일정 → 합친 것, 합쳐 들어간 구글 일정
+  const gap = (a, b) => (a.allDay === b.allDay ? Math.abs(new Date(a.start) - new Date(b.start)) + Math.abs(new Date(a.end) - new Date(b.end)) : Number.MAX_SAFE_INTEGER);
+  for (const g of groups.values()) {
+    const pairs = g.naver.flatMap((n) => g.google.map((o) => [n, o])).sort((a, b) => gap(...a) - gap(...b));
+    for (const [n, o] of pairs) {
+      if (merged.has(n) || skip.has(o)) continue;
+      const pick = (id) => ($(id).value === "google" ? o : n);
+      const t = pick("#dup-time");
+      merged.set(n, { ...pick("#dup-color"), start: t.start, end: t.end, allDay: t.allDay, id: `dup|${n.id}|${o.id}`, dup: [n, o], done: n.done && o.done });
+      skip.add(o);
+    }
+  }
+  return list.filter((ev) => !skip.has(ev)).map((ev) => merged.get(ev) || ev);
+}
+const dupBadge = (n) => { const b = el("span", "dup-n", String(n)); b.setAttribute("aria-hidden", "true"); return b; };
+// 합친 일정에 올리거나 누르면 원래 일정들이 펼쳐진다
+let dupTimer = null;
+function closeDupPop() { clearTimeout(dupTimer); $("#dup-pop").hidden = true; }
+function openDupPop(group, key, anchor, focus = false) {
+  clearTimeout(dupTimer);
+  if (!anchor.isConnected) return;
+  const pop = $("#dup-pop"); pop.innerHTML = "";
+  for (const ev of group.dup) {
+    const row = el("div", "dup-row");
+    row.append(el("div", "dup-cal", `${ev.source === "naver" ? "네이버" : "구글"} · ${ev.calendarName}`), makeChip(ev, key));
+    pop.append(row);
+  }
+  pop.hidden = false;
+  const r = anchor.getBoundingClientRect(), w = pop.offsetWidth, h = pop.offsetHeight;
+  const left = Math.max(8, Math.min(r.left, innerWidth - w - 8));
+  const top = r.bottom + h + 4 > innerHeight - 8 ? r.top - h - 4 : r.bottom + 4;
+  pop.style.left = `${left}px`; pop.style.top = `${Math.max(8, top)}px`;
+  if (focus) pop.querySelector(".chip")?.focus();
+}
+const leaveDup = () => { clearTimeout(dupTimer); dupTimer = setTimeout(closeDupPop, 250); };
+function bindDup(elm, group, key) {
+  elm.setAttribute("aria-haspopup", "true");
+  elm.setAttribute("aria-label", `${group.title}, 같은 일정 ${group.dup.length}개`);
+  elm.onmouseenter = () => { clearTimeout(dupTimer); dupTimer = setTimeout(() => openDupPop(group, key, elm), 200); };
+  elm.onmouseleave = leaveDup;
+  elm.onclick = (e) => { e.stopPropagation(); openDupPop(group, key, elm); };
+  elm.onkeydown = (e) => { if (e.target === elm && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); openDupPop(group, key, elm, true); } };
+}
+$("#dup-pop").onmouseenter = () => clearTimeout(dupTimer);
+$("#dup-pop").onmouseleave = leaveDup;
+document.addEventListener("click", (e) => { if (!$("#dup-pop").hidden && !e.target.closest("#dup-pop")) closeDupPop(); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("#dup-pop").hidden) closeDupPop(); });
+document.addEventListener("scroll", (e) => { if (e.target !== $("#dup-pop")) closeDupPop(); }, true);
+
 // 오늘 칸이 화면 밖(월말 아래쪽 주)이면 스크롤해서 보이게
 function revealToday() {
   const c = $("#grid .cell.today");
@@ -479,6 +561,7 @@ function syncDow() {
   if (g && d) d.style.paddingRight = `${g.offsetWidth - g.clientWidth}px`;
 }
 function renderInner() {
+  closeDupPop();
   $("#numeral").textContent = pad(view.getMonth() + 1);
   $("#year").firstChild.textContent = `${view.getFullYear()}년`;
   document.title = `${view.getFullYear()}년 ${view.getMonth() + 1}월`;
@@ -545,11 +628,16 @@ function renderInner() {
         bar.style.marginTop = `${32 + sg.lane * 22}px`;
         paint(bar, colorOf(sg.ev));
         bar.tabIndex = 0; bar.setAttribute("role", "button");
-        bar.title = `${sg.ev.calendarName} · ${sg.ev.title} (${whenText(sg.ev)})`;
-        bar.append(checkbox(sg.ev), el("span", "ttl", sg.ev.title));   // 여러 날 일정도 완료 체크
-        bar.onclick = (e) => { e.stopPropagation(); openEdit(sg.ev); };
-        bar.onkeydown = (e) => { if (e.key === "Enter") openEdit(sg.ev); };
-        if (sg.ev.canEdit) {   // 반복 일정도: 놓으면 이 날짜만 / 반복 전체를 고른다
+        if (sg.ev.dup) {
+          bar.append(dupCheckbox(sg.ev), dupBadge(sg.ev.dup.length), el("span", "ttl", sg.ev.title));
+          bindDup(bar, sg.ev, eventDays(sg.ev)[0]);
+        } else {
+          bar.title = `${sg.ev.calendarName} · ${sg.ev.title} (${whenText(sg.ev)})`;
+          bar.append(checkbox(sg.ev), el("span", "ttl", sg.ev.title));   // 여러 날 일정도 완료 체크
+          bar.onclick = (e) => { e.stopPropagation(); openEdit(sg.ev); };
+          bar.onkeydown = (e) => { if (e.key === "Enter") openEdit(sg.ev); };
+        }
+        if (sg.ev.canEdit && !sg.ev.dup) {   // 반복 일정도: 놓으면 이 날짜만 / 반복 전체를 고른다
           bar.draggable = true;
           const from = eventDays(sg.ev)[0];
           bar.ondragstart = (e) => { dragging = { ev: sg.ev, from }; e.dataTransfer.effectAllowed = "copyMove"; e.dataTransfer.setData("text/plain", sg.ev.title); };
@@ -616,6 +704,16 @@ function renderInner() {
 
 function makeChip(ev, key) {
   const chip = el("div", "chip" + (ev.done ? " done" : ""));
+  if (ev.dup) {   // 합친 일정: 체크는 둘 함께, 끌기는 펼친 뒤 각각
+    chip.classList.add("dup");
+    chip.tabIndex = 0; chip.setAttribute("role", "button");
+    paint(chip, colorOf(ev));
+    chip.append(dupCheckbox(ev));
+    if (!ev.allDay) { chip.classList.add("has-t"); chip.append(el("span", "t", hm(new Date(ev.start)))); }
+    chip.append(dupBadge(ev.dup.length), el("span", "ttl", ev.title));
+    bindDup(chip, ev, key);
+    return chip;
+  }
   if (ev.canEdit) {
     chip.draggable = true;
     chip.ondragstart = (e) => {
@@ -624,6 +722,7 @@ function makeChip(ev, key) {
       e.dataTransfer.setData("text/plain", ev.title);
       chip.classList.add("dragging");
       closeDayPop();
+      setTimeout(closeDupPop);   // 끌기 시작한 뒤에 닫아야 끌기가 끊기지 않는다
     };
     chip.ondragend = () => { chip.classList.remove("dragging"); dragging = null; document.querySelectorAll(".drop").forEach((c) => c.classList.remove("drop")); };
   }
@@ -705,7 +804,7 @@ function openDayPop(key) {
 }
 function closeDayPop() { $("#day-pop").hidden = true; popDay = null; }
 $("#day-pop-x").onclick = closeDayPop;
-document.addEventListener("click", (e) => { if (popDay && !e.target.closest("#day-pop, .more, dialog")) closeDayPop(); });
+document.addEventListener("click", (e) => { if (popDay && !e.target.closest("#day-pop, #dup-pop, .more, dialog")) closeDayPop(); });
 document.addEventListener("keydown", (e) => { if (e.key === "Escape" && popDay) closeDayPop(); });
 addEventListener("resize", closeDayPop);
 // 창 크기가 바뀌면 (화면 맞춤 달력의) 칸마다 들어가는 일정 수를 다시 센다
@@ -734,24 +833,35 @@ function agendaItem(ev, { showDate = false } = {}) {
   const li = el("li", ev.done ? "done" : "");
   paint(li, colorOf(ev));
   const body = el("button", "item"); body.type = "button";
-  body.append(el("span", "title", ev.title));
+  const title = el("span", "title");
+  if (ev.dup) title.append(dupBadge(ev.dup.length));
+  title.append(ev.title);
+  body.append(title);
   const meta = el("span", "meta");
   const parts = [];
   if (showDate) parts.push(ev.allDay ? ev.start.replaceAll("-", ".") : ymd(new Date(ev.start)).replaceAll("-", "."));
-  parts.push(whenText(ev), ev.calendarName);
+  parts.push(whenText(ev), ev.dup ? ev.dup.map((x) => x.calendarName).join(" + ") : ev.calendarName);
   if (ev.category) parts.push(catName(ev.category));
   if (ev.location) parts.push(ev.location);
   meta.append(el("span", null, parts.join(" · ")));
   if (!ev.canToggle) meta.insertAdjacentHTML("beforeend", svg("i-repeat"));
   if (ev.attachments?.length) meta.insertAdjacentHTML("beforeend", svg("i-clip"));
   body.append(meta);
-  if (ev.memo) {
-    const memo = el("span", "memo", ev.memo); memo.title = "메모 넓게 보기";
-    memo.onclick = (e) => { e.stopPropagation(); openMemoFor(ev); };
+  // 합친 일정의 메모: 서로 다르면 둘 다 (어느 쪽인지 붙여서), 같거나 한쪽만 있으면 하나
+  const memos = (ev.dup || [ev]).filter((x, i, all) => x.memo?.trim() && all.findIndex((y) => y.memo?.trim() === x.memo.trim()) === i);
+  for (const x of memos) {
+    if (memos.length > 1) body.append(el("span", "memo-src", x.source === "naver" ? "네이버 메모" : "구글 메모"));
+    const memo = el("span", "memo", x.memo); memo.title = "메모 넓게 보기";
+    memo.onclick = (e) => { e.stopPropagation(); openMemoFor(x); };
     body.append(memo);
   }
-  body.onclick = () => openEdit(ev);
-  li.append(ev.source === "kanban" ? cardMark() : checkbox(ev), body);
+  if (ev.dup) {
+    bindDup(body, ev, eventDays(ev)[0]);
+    li.append(dupCheckbox(ev), body);
+  } else {
+    body.onclick = () => openEdit(ev);
+    li.append(ev.source === "kanban" ? cardMark() : checkbox(ev), body);
+  }
   return li;
 }
 
@@ -1874,6 +1984,14 @@ $("#hide-done").checked = store.get("hideDone", false);
 $("#hide-done").onchange = () => { store.set("hideDone", $("#hide-done").checked); indexByDay(); render(); };
 $("#done-last").checked = store.get("doneLast", true);
 $("#span-multi").checked = store.get("spanMulti", false);
+$("#merge-dup").checked = store.get("mergeDup", true);
+$("#dup-color").value = store.get("dupColor", "naver");
+$("#dup-time").value = store.get("dupTime", "naver");
+const syncDupFields = () => { for (const id of ["#dup-color-field", "#dup-time-field"]) $(id).hidden = !$("#merge-dup").checked; };
+syncDupFields();
+$("#merge-dup").onchange = () => { store.set("mergeDup", $("#merge-dup").checked); syncDupFields(); indexByDay(); render(); };
+$("#dup-color").onchange = () => { store.set("dupColor", $("#dup-color").value); indexByDay(); render(); };
+$("#dup-time").onchange = () => { store.set("dupTime", $("#dup-time").value); indexByDay(); render(); };
 $("#span-multi").onchange = () => { store.set("spanMulti", $("#span-multi").checked); render(); };
 $("#done-last").onchange = () => { store.set("doneLast", $("#done-last").checked); render(); };
 $("#prev").onclick = () => { view.setMonth(view.getMonth() - 1); loadEvents({ fresh: false }); };

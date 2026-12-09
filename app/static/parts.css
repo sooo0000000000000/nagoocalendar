@@ -413,6 +413,18 @@ body.resizing { cursor: col-resize; user-select: none; }
   color: var(--text-2); box-shadow: inset 0 0 0 1px var(--line);
 }
 .pal-none:hover, .pal-none.on { background: var(--raised); color: var(--text); }
+/* 네이버·구글에 같이 올린 일정 하나로 */
+.dup-n { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 11px; height: 11px; border-radius: 3px;
+  font-size: 9px; line-height: 1; font-weight: 700; color: var(--card); background: color-mix(in oklab, var(--c) var(--cmix, 100%), var(--text)); }
+.dup-pop { position: fixed; z-index: 60; width: 250px; padding: 8px; border-radius: 12px; background: var(--card); display: flex; flex-direction: column; gap: 6px;
+  box-shadow: var(--shadow-float), inset 0 0 0 1px var(--line); }
+.dup-pop[hidden] { display: none; }
+.dup-cal { font-size: 11px; line-height: 14px; color: var(--muted); padding: 0 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dup-pop .chip { height: 28px; font-size: 13px; padding: 0 6px; }
+.dup-pop .chip .t, .dup-pop .chip .box { display: inline-block; }
+.agenda .title .dup-n { margin-right: 6px; width: 14px; height: 14px; font-size: 10px; vertical-align: 1px; }
+.box:indeterminate::after { content: ""; position: absolute; left: 50%; top: 50%; width: 8px; height: 2px; margin: -1px 0 0 -4px; background: var(--text-2); }
+.agenda .memo-src { display: block; margin-top: 6px; font-size: 11px; color: var(--muted); }
 /* 구글 일정 색 */
 .cat-pop.google { width: 232px; }
 .gpal { display: grid; grid-template-columns: repeat(6, 24px); gap: 10px; justify-content: center; margin-bottom: 10px; }

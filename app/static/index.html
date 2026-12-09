@@ -326,6 +326,9 @@
     <label class="row-toggle"><span>완료한 일정 숨기기</span><input type="checkbox" class="switch" id="hide-done"></label>
     <label class="row-toggle"><span>완료한 일정은 아래로</span><input type="checkbox" class="switch" id="done-last"></label>
     <label class="row-toggle"><span>여러 날 일정 이어서 보기</span><input type="checkbox" class="switch" id="span-multi"></label>
+    <label class="row-toggle"><span>네이버·구글 같은 일정 하나로</span><input type="checkbox" class="switch" id="merge-dup" checked></label>
+    <label class="field side-field" id="dup-color-field"><span>합친 일정의 제목 색</span><select id="dup-color"><option value="naver">네이버 캘린더 색</option><option value="google">구글 캘린더 색</option></select></label>
+    <label class="field side-field" id="dup-time-field"><span>합친 일정의 시간</span><select id="dup-time"><option value="naver">네이버 캘린더 시간</option><option value="google">구글 캘린더 시간</option></select></label>
     <label class="field side-field"><span>새 일정 기본 캘린더</span><select id="default-cal"></select></label>
   </section>
 
@@ -487,6 +490,8 @@
     </div>
   </form>
 </dialog>
+
+<div class="dup-pop" id="dup-pop" role="group" aria-label="같은 일정" hidden></div>
 
 <dialog id="naver-dlg" class="acct-dlg">
   <form id="naver-form" method="dialog" autocomplete="off">
