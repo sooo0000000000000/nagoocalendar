@@ -134,6 +134,41 @@ class MainApi:
         _invoke(win, lambda: setattr(win.native.webview, "ZoomFactor", f))
         return True
 
+    def ready(self):
+        return {**self._desk.mini.settings, "visible": self._desk.mini.active and not self._desk.hidden}
+
+    def window_ready(self):
+        mini = self._desk.mini
+        mini.apply_opacity()
+        start = mini.start_mini
+        mini.start_mini = False
+        return start
+
+    def set_transparency(self, mode, value):
+        return self._desk.mini.set_transparency(mode, value)
+
+    def pin(self, on):
+        self._desk.mini.pin(bool(on))
+        return self.ready()
+
+    def open_main(self, day=None):
+        self._desk.mini.open_main(day)
+        return True
+
+    def mini_agenda(self, opened):
+        return self._desk.mini.agenda(opened)
+
+    def mini_drag(self, action, dx=0, dy=0, initial=None):
+        return self._desk.mini.drag_bounds(action, dx, dy, initial)
+
+    def mini_frame(self, action):
+        self._desk.mini.frame_action(action)
+        return True
+
+    def open_mini(self):
+        self._desk.mini.show()
+        return True
+
     def open_alarm(self, width=400, height=300):
         """일정 알림 창을 띄운다 (이미 있으면 앞으로 가져와 새로 그림)."""
         self._desk.open_alarm(int(width), int(height))
@@ -217,6 +252,7 @@ class Desk:
         self.static = static
         self.win = None
         self.alarm = None
+        self.mini = None
         self.tray = None
         self.quitting = False
         self.alarm_pending = lambda: False   # 서버가 켜지면 남은 알림이 있는지 보는 함수로 바뀐다
@@ -225,8 +261,12 @@ class Desk:
     def set_hidden(self, h: bool):
         """숨김/보임을 화면에 알려 (숨으면 쉬게) 하고, Edge 엔진 메모리 수준을 바꾼다."""
         self.hidden = h
+        mini_active = bool(self.mini and self.mini.active)
+        if mini_active:
+            self.mini.visibility(not h)
+        paused = h or mini_active
         try:
-            self.win.evaluate_js(f"window.setTrayHidden && window.setTrayHidden({'true' if h else 'false'})")
+            self.win.evaluate_js(f"window.setTrayHidden && window.setTrayHidden({'true' if paused else 'false'})")
         except Exception:
             pass
         memory_level(self.win, h)
@@ -317,6 +357,8 @@ class Desk:
     def on_closing(self):
         if self.quitting or self.tray is None:
             self.quitting = True   # 진짜 종료: 숨겨 둔 알림 창도 같이 닫는다 (남아 있으면 프로그램이 안 꺼짐)
+            if self.mini is not None:
+                self.mini.save()
             a = self.alarm
             if a is not None:
                 threading.Thread(target=a.destroy, daemon=True).start()
@@ -329,12 +371,15 @@ class Desk:
 
     def show(self):
         bring_to_front(self.win)
+        if self.mini and self.mini.active:
+            self.mini.apply_pin(self.mini.settings["pinned"])
+            self.mini.visibility(True)
         if self.hidden:
             self.set_hidden(False)
 
     def quick_add(self, cfg: dict):
         """단축키: 창을 꺼내고 할 일 → 정해 둔 폴더에 새 카드 편집 창."""
-        self.show()
+        self.mini.open_main()
         try:
             self.win.evaluate_js(f"KB.quickAdd({json.dumps(cfg.get('board') or '')}, {json.dumps(cfg.get('folder'))})")
         except Exception as e:
@@ -355,6 +400,8 @@ class Desk:
         self.show()
 
     def quit(self):
+        if self.mini:
+            self.mini.save()
         self.quitting = True
         try:
             if self.tray:
@@ -378,6 +425,7 @@ class Desk:
         img = Image.open(self.static / "icon.ico")
         menu = pystray.Menu(
             pystray.MenuItem("캘린더 열기", lambda *_: self.show(), default=True),
+            pystray.MenuItem("미니 버전으로 전환", lambda *_: self.mini.show()),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("종료", lambda *_: self.quit()),
         )
@@ -399,6 +447,8 @@ def start_server(desk, ready: threading.Event, box: dict):
         import uvicorn
         from app.server import app as fastapi_app
         box["app"] = fastapi_app
+        fastapi_app.state.open_mini = lambda: desk.mini.show()
+        fastapi_app.state.save_windows = lambda: desk.mini.save() if desk.mini else None
         fastapi_app.state.activate = desk.show   # 다시 실행했을 때 이 창을 앞으로
         from app.server import alarms
         # 일정 알림: 서버가 시각을 보고, 때가 되면 알림 창 (창이 트레이에 숨어 있어도)
@@ -438,9 +488,12 @@ def main():
     from app.logs import setup as setup_log   # 1MB 마다 넘기고 3개까지만 (print 도 여기로)
     setup_log(log)
 
+    mini_only = "--mini" in sys.argv
     tray_only = "--tray" in sys.argv   # 윈도를 켤 때 자동 실행: 창 없이 트레이로
     ver = server_version()
-    if ver == API_VERSION and (tray_only or _post("/api/app/activate")):
+    if ver == API_VERSION and (
+        _post("/api/app/mini") if mini_only else (tray_only or _post("/api/app/activate"))
+    ):
         return   # 이미 켜져 있다 (다시 실행이면 그 창을 앞으로 가져왔다)
     if ver is not None and ver != API_VERSION:
         logging.info("예전 판 서버(%s)를 끄고 새로 켭니다 (%s)", ver, API_VERSION)
@@ -455,6 +508,9 @@ def main():
         pass
 
     desk = Desk(STATIC)
+    from .mini_window import MiniWindow
+    desk.mini = MiniWindow(desk, ROOT / "data" / "mini-window.json")
+    desk.mini.start_mini = mini_only or desk.mini.start_mini
     ready, box = threading.Event(), {}
     if alive():   # 브라우저용으로 켜 둔 같은 판 서버가 있으면 그것을 쓴다
         ready.set()
@@ -482,6 +538,7 @@ def main():
             desk.set_hidden(True)
     desk.win.events.loaded += on_loaded
     desk.make_alarm()
+    desk.mini.attach()
     desk.start_tray()
 
     def go():   # 서버가 준비되면 '여는 중' 화면에서 진짜 화면으로

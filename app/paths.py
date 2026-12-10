@@ -3,7 +3,7 @@ import os
 import sys
 from pathlib import Path
 
-API_VERSION = 18  # 화면(app.js)과 맞춰 올린다. 다르면 화면이 '서버를 다시 시작하세요'를 띄운다
+API_VERSION = 28  # 화면(app.js)과 맞춰 올린다. 다르면 화면이 '서버를 다시 시작하세요'를 띄운다
 
 
 def _app_root() -> Path:

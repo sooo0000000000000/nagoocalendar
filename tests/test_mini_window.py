@@ -1,0 +1,175 @@
+from unittest.mock import Mock, patch
+from app.mini_window import MiniWindow, window_settings
+
+
+def test_window_settings_validate():
+    s = window_settings({'x': -1000, 'width': 12, 'height': 9000, 'pinned': False})
+    assert (s['x'], s['width'], s['height'], s['pinned']) == (-1000, 280, 312, False)
+    assert window_settings({'width': True, 'height': '500'}) == window_settings(None)
+
+
+def test_attach_reuses_original_window(tmp_path):
+    from webview.event import Event
+    desk = Mock()
+    desk.win.events = type('Events', (), {})()
+    for name in ('moved', 'resized', 'minimized', 'restored'):
+        setattr(desk.win.events, name, Event(desk.win))
+    mini = MiniWindow(desk, tmp_path / 'mini.json')
+    with patch('webview.create_window') as create:
+        mini.attach()
+    assert mini.win is desk.win
+    create.assert_not_called()
+
+
+def test_modes_resize_same_window_and_preserve_large_state(tmp_path):
+    desk = Mock(quitting=False)
+    mini = MiniWindow(desk, tmp_path / 'mini.json')
+    mini.win = desk.win
+    large = dict(x=100, y=50, width=1400, height=900, maximized=True)
+    mini.capture_large = lambda: setattr(mini, 'large', large.copy())
+    mini.apply_bounds = Mock()
+    mini.geometry = Mock()
+    mini.show()
+    assert mini.active
+    mini.apply_bounds.assert_called_once_with(mini.settings, True)
+    mini.win.evaluate_js.assert_called_with('window.setMiniMode(true)')
+    mini.open_main('2026-12-08')
+    assert not mini.active
+    mini.apply_bounds.assert_called_with(large, False)
+    mini.win.evaluate_js.assert_called_with('window.openMiniDay?.("2026-12-08")')
+    assert mini.win is desk.win
+
+
+def test_only_mini_geometry_is_saved(tmp_path):
+    mini = MiniWindow(Mock(quitting=False), tmp_path / 'mini.json')
+    mini.win = Mock()
+    mini.win.native = type('Form', (), {'WindowState': 'Normal', '_scale': 1.5,
+                                       'Left': -900, 'Top': 90, 'Width': 600, 'Height': 750})()
+    mini.active = mini.tracking = True
+    with patch('app.desktop._invoke', side_effect=lambda win, fn: fn()):
+        mini.geometry()
+        mini.pin(False)
+        mini.active = False
+        mini.win.native.Width = 2100
+        mini.geometry()
+    mini.save()
+    restored = MiniWindow(Mock(), mini.path)
+    assert restored.settings['width'] == 400
+    assert restored.settings['x'] == -600
+    assert restored.settings['pinned'] is False
+
+
+def test_invalid_date_cannot_change_mode(tmp_path):
+    import pytest
+    mini = MiniWindow(Mock(), tmp_path / 'mini.json')
+    mini.active = True
+    with pytest.raises(ValueError):
+        mini.open_main('not-a-date')
+    assert mini.active
+
+
+def test_embedded_mini_page_and_cookie(client):
+    main = client.get('/')
+    assert 'id="mini-frame"' in main.text
+    assert '미니 버전' in main.text
+    mini = client.get('/mini')
+    assert mini.status_code == 200
+    assert mini.headers['x-frame-options'] == 'SAMEORIGIN'
+    assert main.headers['x-frame-options'] == 'DENY'
+    assert 'httponly' in mini.headers['set-cookie'].lower()
+    assert 'window.parent?.pywebview?.api' in client.get('/static/mini.js').text
+
+
+def test_restart_restores_last_mode_and_bounds(tmp_path):
+    path = tmp_path / 'mini.json'
+    mini = MiniWindow(Mock(quitting=False), path)
+    mini.win = Mock()
+    mini.capture_large = Mock()
+    mini.apply_bounds = Mock()
+    mini.geometry = Mock()
+    mini.settings.update(x=135, y=240, width=420, height=560)
+    assert not mini.start_mini
+    mini.show()
+    restored = MiniWindow(Mock(), path)
+    assert restored.start_mini
+    assert [restored.settings[k] for k in ('x','y','width','height')] == [135,240,420,560]
+    mini.open_main()
+    assert not MiniWindow(Mock(), path).start_mini
+
+
+def test_agenda_expands_and_collapses_without_changing_position(tmp_path):
+    mini = MiniWindow(Mock(quitting=False), tmp_path / 'mini.json')
+    mini.active = mini.tracking = True
+    mini.settings.update(x=120, y=100, width=350, height=340)
+    mini.geometry = Mock()
+    def apply(bounds, small):
+        assert small
+        mini.settings.update({k: bounds[k] for k in ('x','y','width','height')})
+    mini.apply_bounds = Mock(side_effect=apply)
+    mini.agenda(True)
+    assert mini.settings['height'] == 500
+    mini.agenda(True)
+    assert mini.apply_bounds.call_count == 1
+    mini.agenda(False)
+    assert [mini.settings[k] for k in ('x','y','width','height')] == [120,100,350,340]
+    assert not MiniWindow(Mock(), mini.path).settings['agenda_open']
+
+
+def test_footer_removal_migrates_height_only_once():
+    old = dict(width=280, height=320, x=1636, y=404, agenda_open=False, pinned=True)
+    new = window_settings(old)
+    assert new['height'] == 292
+    assert (new['x'], new['y'], new['width']) == (1636,404,280)
+    assert window_settings(new) == new
+    old.update(height=480, agenda_open=True)
+    assert window_settings(old)['height'] == 452
+
+
+def test_transparency_saved_separately_and_only_active_mode_applied(tmp_path):
+    mini = MiniWindow(Mock(), tmp_path / 'mini.json')
+    mini.win = Mock()
+    mini.active = True
+    with patch('app.desktop._invoke', side_effect=lambda win, fn: fn()):
+        mini.set_transparency('mini', 40)
+        assert mini.win.native.Opacity == 0.6
+        mini.set_transparency('main', 15)
+        assert mini.win.native.Opacity == 0.6
+        mini.active = False
+        mini.apply_opacity()
+        assert mini.win.native.Opacity == 0.85
+    restored = MiniWindow(Mock(), mini.path)
+    assert restored.settings['transparency_mini'] == 40
+    assert restored.settings['transparency_main'] == 15
+
+
+def test_transparency_validation(tmp_path):
+    import pytest
+    mini = MiniWindow(Mock(), tmp_path / 'mini.json')
+    for mode, value in [('mini', -1), ('main', 71), ('main', True), ('mini', '50'), ('other', 10)]:
+        with pytest.raises(ValueError):
+            mini.set_transparency(mode, value)
+    assert window_settings({'transparency_main': 200})['transparency_main'] == 70
+    assert window_settings({'transparency_mini': 'bad'})['transparency_mini'] == 0
+
+
+def test_native_taskbar_hidden_only_in_mini_mode(tmp_path):
+    import sys
+    from types import SimpleNamespace
+    class Size:
+        def __init__(self, w, h): self.Width, self.Height = w, h
+    class Rectangle:
+        def __init__(self, x, y, w, h): self.X, self.Y, self.Width, self.Height = x, y, w, h
+    area = SimpleNamespace(Left=0, Top=0, Right=1920, Bottom=1080, Width=1920, Height=1080)
+    forms = SimpleNamespace(FormWindowState=SimpleNamespace(Maximized='Maximized'),
+                            FormBorderStyle=SimpleNamespace(**{'None': 'None', 'Sizable': 'Sizable'}),
+                            Screen=SimpleNamespace(FromRectangle=lambda r: SimpleNamespace(WorkingArea=area)))
+    modules = {'System.Drawing': SimpleNamespace(Rectangle=Rectangle, Size=Size),
+               'System.Windows.Forms': forms}
+    mini = MiniWindow(Mock(), tmp_path / 'mini.json')
+    mini.win = Mock()
+    mini.win.native = SimpleNamespace(_scale=1, Left=100, Top=100, ShowInTaskbar=True)
+    with patch.dict(sys.modules, modules), patch('app.desktop._invoke', side_effect=lambda win, fn: fn()):
+        mini.apply_bounds(dict(x=100, y=100, width=280, height=292), True)
+        assert mini.win.native.ShowInTaskbar is False
+        mini.apply_bounds(dict(x=100, y=100, width=1200, height=800), False)
+        assert mini.win.native.ShowInTaskbar is True

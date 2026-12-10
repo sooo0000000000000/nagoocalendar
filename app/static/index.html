@@ -120,6 +120,7 @@
       <span class="sync" id="sync"></span>
       <button class="icon-btn" id="resync" aria-label="네이버 다시 불러오기" title="네이버 다시 불러오기"><svg class="ic"><use href="#i-refresh"/></svg></button>
       <button class="icon-btn" id="open-search" aria-label="일정 검색" title="일정 검색"><svg class="ic"><use href="#i-search"/></svg></button>
+      <button class="btn ghost" id="open-mini" hidden title="이 창을 작은 달력으로 전환">미니 버전</button>
       <button class="btn ghost" id="ai-add" title="행사 개요를 붙여넣으면 AI가 읽어 일정 추가"><svg class="ic"><use href="#i-paste"/></svg>AI로 추가</button>
       <button class="btn primary" id="add"><svg class="ic"><use href="#i-plus"/></svg>일정 추가</button>
     </div>
@@ -357,6 +358,13 @@
         <button type="button" class="btn ghost small" id="font-apply">내 글꼴에 추가하고 적용</button>
       </div>
       <p class="font-sample" id="font-sample">가나다 일정 1234 ABC — 오늘 할 일을 정리해요</p>
+    </div>
+    <div data-opacity-controls hidden>
+      <h3>창 투명도</h3>
+      <p class="hint">0%는 불투명, 높일수록 뒤 화면이 비칩니다.</p>
+      <label>큰 창 <output data-opacity-output="main">0%</output><input type="range" min="0" max="70" step="5" value="0" data-opacity="main" aria-label="큰 창 투명도" style="width:100%"></label>
+      <label>미니 창 <output data-opacity-output="mini">0%</output><input type="range" min="0" max="70" step="5" value="0" data-opacity="mini" aria-label="미니 창 투명도" style="width:100%"></label>
+      <span data-opacity-error role="status"></span>
     </div>
     <h3>화면 모드</h3>
     <div class="seg" id="mode" role="radiogroup" aria-label="화면 모드">
@@ -666,6 +674,13 @@
 
 <div class="alarm-cards" id="alarm-cards" aria-live="assertive"></div>
 <div class="toast" id="toast" role="status" hidden><span id="toast-msg"></span><button type="button" id="toast-act" hidden></button><button type="button" class="toast-x" id="toast-x" aria-label="알림 닫기"><svg class="ic"><use href="#i-x"/></svg></button></div>
+<iframe id="mini-frame" title="미니 달력" hidden></iframe>
+<style>
+#mini-frame{position:fixed;inset:0;width:100vw;height:100vh;border:0;background:var(--page);z-index:9999}
+#mini-frame[hidden]{display:none!important}
+body.mini-mode{padding:0!important;min-width:0!important;overflow:hidden!important}
+body.mini-mode > :not(#mini-frame){display:none!important}
+</style>
 <script src="/static/app.js?v=19"></script>
 <script src="https://cdn.jsdelivr.net/npm/easymde@2.18.0/dist/easymde.min.js"></script>
 <script src="/static/livemd.js?v=19"></script>
@@ -677,5 +692,6 @@
 <script src="/static/palette.js?v=1"></script>
 <script src="/static/shortcuts.js?v=2"></script>
 <script src="/static/zoom.js?v=1"></script>
+<script src="/static/opacity.js?v=1"></script>
 </body>
 </html>
