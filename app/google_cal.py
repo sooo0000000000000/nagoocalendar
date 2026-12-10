@@ -60,6 +60,7 @@ class Google:
         self._lock = threading.Lock()
         self._creds = None
         self._cals_cache = (0.0, [])
+        self._colors_cache = (0.0, {})
         if self.token_file.exists():
             try:
                 self._creds = Credentials.from_authorized_user_file(str(self.token_file), SCOPES)
@@ -206,6 +207,10 @@ class Google:
         rem = ev.get("reminders", {})
         alarms = c["defaultAlarms"] if rem.get("useDefault", True) else sorted(
             {r["minutes"] for r in rem.get("overrides", []) if r.get("method") == "popup"})
+        color_id = str(ev.get("colorId") or "")
+        event_color = EVENT_COLORS.get(color_id)
+        if color_id and event_color is None:
+            event_color = self._event_colors().get(color_id)
         return {
             "id": "google|" + key,
             "source": "google",
@@ -213,7 +218,7 @@ class Google:
             "calendarName": c["name"],
             "color": c["color"],
             "colorId": ev.get("colorId") if ev.get("colorId") in EVENT_COLORS else None,
-            "eventColor": EVENT_COLORS.get(ev.get("colorId")),   # 일정에 따로 정한 색 (없으면 캘린더 색)
+            "eventColor": event_color,
             "category": None,
             "title": ev.get("summary", "(제목 없음)"),
             "location": ev.get("location", ""),
@@ -231,6 +236,21 @@ class Google:
             "attachments": [{"index": i, "name": a.get("title", "첨부"), "url": a.get("fileUrl")}
                             for i, a in enumerate(ev.get("attachments", []))],
         }
+
+    def _event_colors(self):
+        """일정 색상표를 재사용하고, 연결 실패 시 마지막 저장본을 쓴다."""
+        ts, cached = getattr(self, "_colors_cache", (0.0, {}))
+        if time.time() - ts < 600:
+            return cached
+        try:
+            palette = self._service().colors().get().execute().get("event", {})
+            colors = {str(k): v["background"] for k, v in palette.items() if v.get("background")}
+            self._save_copy("__event_colors__", colors)
+        except Exception:
+            saved = self._load_copy("__event_colors__")
+            colors = saved[0] if saved else cached
+        self._colors_cache = (time.time(), colors)
+        return colors
 
     def _list(self, c, **kw):
         svc = self._service()

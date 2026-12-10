@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>미니 캘린더</title>
+  <link rel="stylesheet" href="/static/mini.css?v=1">
+  <script defer src="/static/mini.js?v=1"></script>
+  <script defer src="/static/opacity.js?v=1"></script>
+</head>
+<body>
+  <header id="titlebar">
+    <button id="sync-warning" hidden aria-label="동기화 실패 · 눌러서 다시 시도" title="동기화 실패 · 눌러서 다시 시도">⚠</button>
+    <div id="drag-area" aria-label="창 이동"></div>
+    <div class="tools">
+      <label class="title-opacity" data-opacity-controls hidden title="오른쪽으로 갈수록 불투명">
+        <input type="range" min="30" max="100" step="5" value="100" data-opacity="mini" data-opacity-inverted="true" aria-label="미니 창 불투명도">
+        <output class="sr-only" data-opacity-output="mini">100%</output>
+      </label>
+      <button id="pin" aria-label="항상 위 고정 해제" aria-pressed="true" title="항상 위에 표시" disabled>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4h6v6l3 4v2H6v-2l3-4zM12 16v6"/></svg>
+      </button>
+      <button id="open-main" title="선택한 날짜를 큰 창에서 열기" disabled>큰 창 ↗</button>
+      <button id="minimize" aria-label="최소화">─</button>
+      <button id="close-mini" aria-label="트레이로 숨기기">×</button>
+    </div>
+  </header>
+  <span class="sr-only" data-opacity-error role="status"></span>
+  <nav aria-label="월 이동">
+    <h1 id="month"></h1>
+    <div class="tools"><button id="today">오늘</button><button id="prev" aria-label="이전 달">‹</button><button id="next" aria-label="다음 달">›</button></div>
+  </nav>
+  <div class="weekdays" aria-hidden="true"><span>일</span><span>월</span><span>화</span><span>수</span><span>목</span><span>금</span><span>토</span></div>
+  <section id="days" aria-label="월간 달력"></section>
+  <section class="agenda" hidden aria-labelledby="agenda-title">
+    <div class="agenda-heading"><h2 id="agenda-title">오늘 일정</h2><span id="count"></span></div>
+    <div id="events"><p class="empty">일정을 불러오는 중…</p></div>
+  </section>
+  <span id="status" class="sr-only" role="status" aria-live="polite"></span>
+<div class="resize-edge left" data-edge="left" aria-hidden="true"></div><div class="resize-edge right" data-edge="right" aria-hidden="true"></div><div class="resize-edge top" data-edge="top" aria-hidden="true"></div><div class="resize-edge bottom" data-edge="bottom" aria-hidden="true"></div><div class="resize-edge topleft" data-edge="topleft" aria-hidden="true"></div><div class="resize-edge topright" data-edge="topright" aria-hidden="true"></div><div class="resize-edge bottomleft" data-edge="bottomleft" aria-hidden="true"></div><div class="resize-edge bottomright" data-edge="bottomright" aria-hidden="true"></div>
+</body>
+</html>

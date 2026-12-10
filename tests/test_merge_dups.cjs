@@ -1,0 +1,27 @@
+const fs = require('node:fs');
+const vm = require('node:vm');
+const assert = require('node:assert/strict');
+const source = fs.readFileSync('app/static/app.js', 'utf8');
+const functionSource = source.slice(source.indexOf('function mergeDups(list)'), source.indexOf('const dupBadge'));
+const controls = {'#merge-dup':{checked:true}, '#dup-color':{value:'google'}, '#dup-time':{value:'naver'}};
+const context = {$:id=>controls[id], eventDays:e=>[e.start.slice(0,10)]};
+vm.createContext(context); vm.runInContext(functionSource, context);
+const n = {id:'naver|1',source:'naver',title:'Meeting',start:'2026-12-10T10:00:00+09:00',end:'2026-12-10T11:00:00+09:00',done:true,color:'#111111'};
+const g = {...n,id:'google|1',source:'google',start:'2026-12-10T10:30:00+09:00',end:'2026-12-10T11:30:00+09:00',done:false,eventColor:'#d50000'};
+let merged = context.mergeDups([n,g]);
+assert.equal(merged.length,1); assert.equal(merged[0].dup.length,2);
+assert.equal(merged[0].eventColor,'#d50000'); assert.equal(merged[0].start,n.start); assert.equal(merged[0].done,false);
+assert.equal(context.mergeDups([n,{...n,id:'naver|2'}]).length,2);
+assert.equal(context.mergeDups([n,g,{...g,id:'google|2'}]).length,2);
+controls['#merge-dup'].checked=false;
+assert.equal(context.mergeDups([n,g]).length,2);
+// Execute the real mini filtering function against the same upstream merger.
+const mini = fs.readFileSync('app/static/mini.js','utf8');
+vm.runInContext(mini.slice(mini.indexOf('function filtered()'),mini.indexOf('function node(')),context);
+context.window={parent:{mergeDups:context.mergeDups}};
+context.events=[n,g]; context.get=(key,fallback)=>fallback;
+controls['#merge-dup'].checked=true;
+assert.equal(context.filtered().length,1);
+controls['#merge-dup'].checked=false;
+assert.equal(context.filtered().length,2);
+console.log('Upstream 1.0.4 duplicate grouping and mini integration passed');

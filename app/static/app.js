@@ -1,4 +1,4 @@
-const API_VERSION = 18;   // server.py 의 API_VERSION 과 같아야 한다
+const API_VERSION = 28;   // server.py 의 API_VERSION 과 같아야 한다
 const $ = (s) => document.querySelector(s);
 // 환경설정 키: 바뀌면 서버(data/settings.json)에도 저장해서 다른 PC 에서 이어 쓴다
 const SETTING_KEYS = ["hiddenCals", "calColors", "catSettings", "themeMode", "accent", "paper", "hideDone", "doneLast",
@@ -128,6 +128,9 @@ async function api(path, opts = {}) {
   if (r.ok) sessionStorage.removeItem("tokenReload");
   const body = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(body.detail || `오류 ${r.status}`);
+  if (opts.method && opts.method !== "GET") {
+    try { miniChannel?.postMessage({type:"changed"}); } catch {}
+  }
   return body;
 }
 
@@ -247,6 +250,13 @@ function gridRange() {
 }
 
 // 달마다 받아 둔 일정 (출처별). 다시 오면 바로 보여 주고 뒤에서 새로 받는다
+const miniChannel = typeof BroadcastChannel !== "undefined" ? new BroadcastChannel("calendar-mini") : null;
+miniChannel?.addEventListener("message", (e) => {
+  if (e.data?.type === "request" && e.data.range === shownRange && monthCache.has(shownRange)) {
+    const c = monthCache.get(shownRange);
+    if (c.naver && c.google && c.kanban) miniChannel.postMessage({type:"snapshot", range:shownRange, events:[...c.naver,...c.google,...c.kanban]});
+  }
+});
 const monthCache = new Map();   // range -> {naver, google, holidays}
 let loadSeq = 0;
 let shownRange = null;   // 지금 화면에 그린 달
@@ -271,6 +281,7 @@ async function fetchRange(range, { fresh = false, show = false, seq = 0 } = {}) 
     c.holidays ? Promise.resolve() : api(`/api/holidays?${range}`).then((r) => { c.holidays = r.days; if (stillShowing()) showRange(range); }),
   ];
   const res = await Promise.allSettled(jobs);
+  if (res.every(x => x.status === "fulfilled")) miniChannel?.postMessage({type:"snapshot", range, events:[...(c.naver || []), ...(c.google || []), ...(c.kanban || [])]});
   const fail = res.find((x) => x.status === "rejected");
   if (fail && stillShowing()) toast("일정을 불러오지 못했습니다: " + fail.reason.message);
   if (monthCache.size > 12) monthCache.delete(monthCache.keys().next().value);
@@ -2228,3 +2239,36 @@ $("#font-del").onclick = () => {
   applyFont("", ""); syncFontUi();
 };
 syncFontUi();
+
+// 미니 창에서 선택한 날짜를 큰 달력으로 연결한다.
+window.openMiniDay = async (day) => {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return;
+  document.querySelector('[data-view="cal"]')?.click();
+  selected = day; const d = parseYmd(day); view = new Date(d.getFullYear(), d.getMonth(), 1);
+  await loadEvents({fresh:false});
+};
+function enableMiniButton() {
+  if (!window.pywebview?.api?.open_mini) return;
+  const button = document.getElementById("open-mini");
+  button.hidden = false;
+  button.onclick = () => window.pywebview.api.open_mini().catch(e => toast("미니 버전으로 전환하지 못했어요: " + e));
+  if (!enableMiniButton.started) {
+    enableMiniButton.started = true;
+    window.pywebview.api.window_ready().then(start => { if (start) button.click(); });
+  }
+}
+addEventListener("pywebviewready", enableMiniButton);
+enableMiniButton();
+
+// 기본 화면은 그대로 두고 같은 창 안의 미니 화면만 표시한다.
+window.setMiniVisible = on => {
+  document.getElementById("mini-frame")?.contentWindow?.setMiniVisible?.(on);
+};
+window.setMiniMode = on => {
+  const frame = document.getElementById("mini-frame");
+  document.body.classList.toggle("mini-mode", on);
+  frame.hidden = !on;
+  if (on && !frame.getAttribute("src")) frame.src = "/mini";
+  window.setTrayHidden?.(on);
+  window.setMiniVisible(on);
+};

@@ -98,7 +98,7 @@ async def local_only(request, call_next):
     if request.url.path.endswith(".html"):   # 알림 창 같은 화면은 늘 새로 (예전 판을 기억해 쓰지 않게)
         resp.headers["Cache-Control"] = "no-cache"
     resp.headers.setdefault("X-Content-Type-Options", "nosniff")
-    resp.headers.setdefault("X-Frame-Options", "DENY")
+    resp.headers.setdefault("X-Frame-Options", "SAMEORIGIN" if request.url.path == "/mini" else "DENY")
     resp.headers.setdefault("Referrer-Policy", "same-origin")
     return resp
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
@@ -166,6 +166,15 @@ def _start():
 @app.get("/api/holidays")
 def get_holidays(start: str, end: str):
     return {"days": holidays.between(start, end), "status": holidays.status}
+
+
+@app.get("/mini")
+def mini_index():
+    html = (STATIC / "mini.html").read_text(encoding="utf-8")
+    html = re.sub(r'(/static/[\w.\-]+\.(?:css|js))\?v=\d+', lambda m: f"{m.group(1)}?v={_static_ver(m.group(1))}", html)
+    resp = Response(html, media_type="text/html; charset=utf-8", headers={"Cache-Control": "no-cache"})
+    resp.set_cookie("cal_token", API_TOKEN, httponly=True, samesite="strict", path="/")
+    return resp
 
 
 @app.get("/")
@@ -760,6 +769,9 @@ def put_settings(body: dict):
 def quit_app():
     """서버를 끈다. 끌 때 백업을 켜 두었으면 먼저 백업한다."""
     try:
+        save_windows = getattr(app.state, "save_windows", None)
+        if save_windows:
+            save_windows()
         backup.on_exit()
     finally:
         os._exit(0)
@@ -776,6 +788,15 @@ def app_activate():
     fn = getattr(app.state, "activate", None)
     if not fn:
         raise HTTPException(404, "켜져 있는 프로그램 창이 없습니다.")
+    threading.Thread(target=fn, daemon=True).start()
+    return {"ok": True}
+
+
+@app.post("/api/app/mini")
+def app_mini():
+    fn = getattr(app.state, "open_mini", None)
+    if not fn:
+        raise HTTPException(404, "프로그램 창에서 사용할 수 있습니다.")
     threading.Thread(target=fn, daemon=True).start()
     return {"ok": True}
 
