@@ -278,51 +278,46 @@
     <button class="icon-btn" id="close-side" aria-label="설정 닫기"><svg class="ic"><use href="#i-x"/></svg></button>
   </div>
 
-  <section class="cal-only">
+  <details class="side-group cal-only" data-group="connect" open>
+    <summary><span class="sg-title">캘린더 연결</span><span class="sg-desc">계정 · 캘린더 · 범주</span></summary>
+    <section>
     <h3>계정</h3>
     <div class="acct-list" id="acct-list"></div>
     <button type="button" class="btn ghost small acct-ai" id="aiask-open">AI한테 시키기</button>
-  </section>
-  <section class="cal-only">
+    </section>
+    <section>
     <h3>네이버</h3>
     <ul class="cals" id="cals-naver"></ul>
-  </section>
-  <section class="cal-only">
+    </section>
+    <section>
     <h3>네이버 범주</h3>
     <ul class="cals cats" id="cats"></ul>
     <button type="button" class="text-btn add-cat" id="add-cat"><svg class="ic"><use href="#i-plus"/></svg>범주 추가</button>
     <form class="cat-form" id="cat-form" hidden>
-      <span class="field-label">색</span>
-      <div id="cat-form-pal"></div>
-      <label class="field"><span>이름</span><input name="name" required autocomplete="off" placeholder="예: 회의"></label>
-      <div class="cat-form-actions">
-        <button type="button" class="btn ghost small" id="cat-cancel">취소</button>
-        <button type="submit" class="btn primary small">추가</button>
-      </div>
+    <span class="field-label">색</span>
+    <div id="cat-form-pal"></div>
+    <label class="field"><span>이름</span><input name="name" required autocomplete="off" placeholder="예: 회의"></label>
+    <div class="cat-form-actions">
+    <button type="button" class="btn ghost small" id="cat-cancel">취소</button>
+    <button type="submit" class="btn primary small">추가</button>
+    </div>
     </form>
     <p class="hint">네이버는 범주 이름을 넘겨주지 않아서 여기서 이름을 붙여 둡니다. 네이버 캘린더의 범주 팔레트와 같은 칸에 같은 이름을 쓰세요</p>
-  </section>
-  <section class="cal-only">
+    </section>
+    <section>
     <h3>구글</h3>
     <ul class="cals" id="cals-google"></ul>
     <div class="connect" id="google-connect" hidden></div>
-  </section>
-  <section class="cal-only">
+    </section>
+    <section>
     <h3>할 일 카드</h3>
     <ul class="cals" id="cals-kanban"></ul>
     <p class="hint">할 일 메모의 날짜 속성(마감일 · 날짜 등)을 달력에 보여요. 누르면 그 카드가 열려요. 생성일 · 수정일은 빼요</p>
-  </section>
-
-  <section>
-    <h3>AI</h3>
-    <label class="field side-field"><span>Gemini API 키</span><input id="ai-key" type="password" autocomplete="new-password" placeholder="붙여 넣고 Enter"></label>
-    <p class="hint" id="ai-key-hint"></p>
-    <label class="row-toggle"><span>할 일 빈 제목을 AI가 요약해 붙이기</span><input type="checkbox" class="switch" id="ai-title"></label>
-    <label class="field side-field"><span>통화 · 면담 상대를 넣을 속성</span><input id="ai-person-prop" list="ai-person-props" autocomplete="off" placeholder="비우면 넣지 않아요 (예: 담당자)"><datalist id="ai-person-props"></datalist></label>
-    <p class="hint" id="ai-title-hint">제목을 비우고 닫으면 내용을 요약해 제목을 붙여요. 통화 메모라면 상대 · 일시 · 용건을 담아요. 카드 화면의 'AI 제목' 단추로도 켜고 끌 수 있어요</p>
-  </section>
-
-  <section class="cal-only">
+    </section>
+  </details>
+  <details class="side-group cal-only" data-group="view">
+    <summary><span class="sg-title">달력 보기</span><span class="sg-desc">완료 · 같은 일정 · 알림</span></summary>
+    <section>
     <h3>보기</h3>
     <label class="row-toggle"><span>완료한 일정 숨기기</span><input type="checkbox" class="switch" id="hide-done"></label>
     <label class="row-toggle"><span>완료한 일정은 아래로</span><input type="checkbox" class="switch" id="done-last"></label>
@@ -331,70 +326,100 @@
     <label class="field side-field" id="dup-color-field"><span>합친 일정의 제목 색</span><select id="dup-color"><option value="naver">네이버 캘린더 색</option><option value="google">구글 캘린더 색</option></select></label>
     <label class="field side-field" id="dup-time-field"><span>합친 일정의 시간</span><select id="dup-time"><option value="naver">네이버 캘린더 시간</option><option value="google">구글 캘린더 시간</option></select></label>
     <label class="field side-field"><span>새 일정 기본 캘린더</span><select id="default-cal"></select></label>
-  </section>
-
-  <section class="cal-only">
+    </section>
+    <section>
     <h3>알림</h3>
     <label class="row-toggle"><span>네이버 일정</span><input type="checkbox" class="switch" id="notify-naver"></label>
     <label class="row-toggle"><span>구글 일정</span><input type="checkbox" class="switch" id="notify-google"></label>
     <p class="hint">일정마다 정해 둔 알림 시각에 띄웁니다. 이 탭이 열려 있어야 합니다</p>
-  </section>
-
-  <section>
-    <h3>테마 색</h3>
-    <div class="swatches" id="swatches" role="radiogroup" aria-label="테마 색"></div>
-    <h3>배경</h3>
-    <div class="swatches" id="papers" role="radiogroup" aria-label="배경 색"></div>
-    <h3>글꼴</h3>
-    <div class="font-box">
-      <div class="font-pick">
-        <select id="font-preset" aria-label="글꼴 고르기"></select>
-        <button type="button" class="icon-btn" id="font-del" title="내 글꼴 목록에서 지우기" aria-label="내 글꼴 목록에서 지우기" hidden><svg class="ic"><use href="#i-trash"/></svg></button>
-      </div>
-      <div id="font-custom" hidden>
-        <textarea id="font-css" rows="5" spellcheck="false" placeholder="@font-face { font-family: '글꼴이름'; src: url('...woff') format('woff'); }"></textarea>
-        <label class="field"><span>목록에 보일 이름 (비우면 코드 속 글꼴 이름)</span><input id="font-name" autocomplete="off"></label>
-        <p class="hint">코드 없이 이름만 쓰면 이 PC 에 설치된 글꼴을 써요 (예: 맑은 고딕)</p>
-        <button type="button" class="btn ghost small" id="font-apply">내 글꼴에 추가하고 적용</button>
-      </div>
-      <p class="font-sample" id="font-sample">가나다 일정 1234 ABC — 오늘 할 일을 정리해요</p>
-    </div>
-    <div data-opacity-controls hidden>
-      <h3>창 투명도</h3>
-      <p class="hint">0%는 불투명, 높일수록 뒤 화면이 비칩니다.</p>
-      <label>큰 창 <output data-opacity-output="main">0%</output><input type="range" min="0" max="70" step="5" value="0" data-opacity="main" aria-label="큰 창 투명도" style="width:100%"></label>
-      <label>미니 창 <output data-opacity-output="mini">0%</output><input type="range" min="0" max="70" step="5" value="0" data-opacity="mini" aria-label="미니 창 투명도" style="width:100%"></label>
-      <span data-opacity-error role="status"></span>
-    </div>
-    <h3>화면 모드</h3>
-    <div class="seg" id="mode" role="radiogroup" aria-label="화면 모드">
+    </section>
+  </details>
+  <details class="side-group" data-group="look">
+    <summary><span class="sg-title">화면</span><span class="sg-desc">모드 · 색 · 글꼴</span></summary>
+    <section>
+      <h3>화면 모드</h3>
+      <div class="seg" id="mode" role="radiogroup" aria-label="화면 모드">
       <button data-mode="system" role="radio">시스템</button>
       <button data-mode="light" role="radio">라이트</button>
       <button data-mode="dark" role="radio">다크</button>
-    </div>
-  </section>
-
-  <section>
-    <h3>휴지통</h3>
-    <button type="button" class="btn ghost small side-trash" id="open-trash"><svg class="ic"><use href="#i-trash"/></svg>지운 일정·메모 보기</button>
-  </section>
-
-  <section class="hk-sec">
+      </div>
+    </section>
+    <section>
+      <h3>테마 색</h3>
+      <div class="swatches" id="swatches" role="radiogroup" aria-label="테마 색"></div>
+    </section>
+    <section>
+      <h3>배경</h3>
+      <div class="swatches" id="papers" role="radiogroup" aria-label="배경 색"></div>
+    </section>
+    <section>
+      <h3>글꼴</h3>
+      <div class="font-box">
+      <div class="font-pick">
+      <select id="font-preset" aria-label="글꼴 고르기"></select>
+      <button type="button" class="icon-btn" id="font-del" title="내 글꼴 목록에서 지우기" aria-label="내 글꼴 목록에서 지우기" hidden><svg class="ic"><use href="#i-trash"/></svg></button>
+      </div>
+      <div id="font-custom" hidden>
+      <textarea id="font-css" rows="5" spellcheck="false" placeholder="@font-face { font-family: '글꼴이름'; src: url('...woff') format('woff'); }"></textarea>
+      <label class="field"><span>목록에 보일 이름 (비우면 코드 속 글꼴 이름)</span><input id="font-name" autocomplete="off"></label>
+      <p class="hint">코드 없이 이름만 쓰면 이 PC 에 설치된 글꼴을 써요 (예: 맑은 고딕)</p>
+      <button type="button" class="btn ghost small" id="font-apply">내 글꼴에 추가하고 적용</button>
+      </div>
+      <p class="font-sample" id="font-sample">가나다 일정 1234 ABC — 오늘 할 일을 정리해요</p>
+      </div>
+    </section>
+  </details>
+  <details class="side-group" data-group="window" data-opacity-controls hidden>
+    <summary><span class="sg-title">창</span><span class="sg-desc">투명도 · 닫을 때</span></summary>
+    <section>
+      <h3>창 투명도</h3>
+      <div class="range-row"><div class="range-head"><span>큰 창</span><output data-opacity-output="main">0%</output></div><input type="range" min="0" max="70" step="5" value="0" data-opacity="main" aria-label="큰 창 투명도"></div>
+      <div class="range-row"><div class="range-head"><span>미니 창</span><output data-opacity-output="mini">0%</output></div><input type="range" min="0" max="70" step="5" value="0" data-opacity="mini" aria-label="미니 창 투명도"></div>
+      <p class="hint">0%는 불투명, 높일수록 뒤 화면이 비쳐요</p>
+      <p class="hint err" data-opacity-error role="status"></p>
+    </section>
+    <section>
+      <h3>큰 창을 닫으면</h3>
+      <div class="seg seg-2" id="close-to" role="radiogroup" aria-label="큰 창을 닫으면">
+        <button type="button" role="radio" data-close-to="mini">미니 창으로</button>
+        <button type="button" role="radio" data-close-to="tray">트레이로 숨기기</button>
+      </div>
+      <p class="hint">창의 X나 Alt+F4로 닫을 때예요. 미니 창의 X는 늘 트레이로 숨겨요</p>
+    </section>
+  </details>
+  <details class="side-group" data-group="ai">
+    <summary><span class="sg-title">AI</span><span class="sg-desc">Gemini · 할 일 제목</span></summary>
+    <section>
+    <label class="field side-field"><span>Gemini API 키</span><input id="ai-key" type="password" autocomplete="new-password" placeholder="붙여 넣고 Enter"></label>
+    <p class="hint" id="ai-key-hint"></p>
+    <label class="row-toggle"><span>할 일 빈 제목을 AI가 요약해 붙이기</span><input type="checkbox" class="switch" id="ai-title"></label>
+    <label class="field side-field"><span>통화 · 면담 상대를 넣을 속성</span><input id="ai-person-prop" list="ai-person-props" autocomplete="off" placeholder="비우면 넣지 않아요 (예: 담당자)"><datalist id="ai-person-props"></datalist></label>
+    <p class="hint" id="ai-title-hint">제목을 비우고 닫으면 내용을 요약해 제목을 붙여요. 통화 메모라면 상대 · 일시 · 용건을 담아요. 카드 화면의 'AI 제목' 단추로도 켜고 끌 수 있어요</p>
+    </section>
+  </details>
+  <details class="side-group" data-group="data">
+    <summary><span class="sg-title">프로그램 · 데이터</span><span class="sg-desc">자동 실행 · 백업 · 휴지통</span></summary>
+    <section class="hk-sec">
     <h3>프로그램</h3>
     <div id="hk"></div>
-  </section>
-  <section class="bk-sec">
+    </section>
+    <section class="bk-sec">
     <h3>옵시디언 백업 (Git)</h3>
     <div id="bk"></div>
-  </section>
-  <section>
+    </section>
+    <section>
+    <h3>휴지통</h3>
+    <button type="button" class="btn ghost small side-trash" id="open-trash"><svg class="ic"><use href="#i-trash"/></svg>지운 일정·메모 보기</button>
+    </section>
+    <section>
     <h3>설정 저장</h3>
     <p class="hint">설정은 바뀔 때마다 이 폴더의 data/settings.json 에 저장됩니다. 폴더를 OneDrive 같은 곳에 두면 다른 PC 에서도 그대로 이어집니다</p>
     <div class="settings-io">
-      <button type="button" class="btn ghost small" id="settings-export">파일로 내보내기</button>
-      <label class="btn ghost small">가져오기<input type="file" accept="application/json,.json" id="settings-import" hidden></label>
+    <button type="button" class="btn ghost small" id="settings-export">파일로 내보내기</button>
+    <label class="btn ghost small">가져오기<input type="file" accept="application/json,.json" id="settings-import" hidden></label>
     </div>
-  </section>
+    </section>
+  </details>
 </aside>
 
 <dialog id="dlg">

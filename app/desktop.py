@@ -144,6 +144,9 @@ class MainApi:
         mini.start_mini = False
         return start
 
+    def set_close_to(self, value):
+        return self._desk.mini.set_close_to(value)
+
     def set_transparency(self, mode, value):
         return self._desk.mini.set_transparency(mode, value)
 
@@ -363,6 +366,10 @@ class Desk:
             if a is not None:
                 threading.Thread(target=a.destroy, daemon=True).start()
             return True
+        if self.mini is not None and not self.mini.active and self.mini.settings.get("close_to") == "mini":
+            # 설정 '닫으면 미니 창으로': 큰 창을 닫으면 트레이 대신 미니 달력으로 바꾼다
+            threading.Thread(target=self.mini.show, daemon=True).start()
+            return False
         def hide():
             self.win.hide()
             self.set_hidden(True)

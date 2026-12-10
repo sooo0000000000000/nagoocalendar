@@ -39,7 +39,9 @@
   if (side) {
     const sec = el("section"); sec.append(el("h3", null, "업데이트"));
     const info = el("p", "hint"); const b = el("button", "btn ghost small", "지금 확인"); b.type = "button";
-    sec.append(info, b); side.append(sec);
+    sec.append(info, b);
+    const grp = side.querySelector('.side-group[data-group="data"]');   // '프로그램 · 데이터' 묶음 맨 위
+    if (grp) grp.querySelector("summary").after(sec); else side.append(sec);
     const paint = (u) => {
       if (!u) { info.textContent = "확인하지 못했어요"; return; }
       info.textContent = !u.enabled ? `버전 ${u.version} · 설치 프로그램으로 설치한 경우에만 자동 업데이트돼요`

@@ -47,6 +47,7 @@ def window_settings(value):
         out["height"] = 312
     elif value.get("layout_version") != 2:
         out["height"] = max(452 if out["agenda_open"] else 292, out["height"] - 28)
+    out["close_to"] = value.get("close_to") if value.get("close_to") in ("tray", "mini") else "mini"   # 큰 창을 닫을 때
     for key in ("transparency_main", "transparency_mini"):
         n = value.get(key, 0)
         out[key] = max(0, min(n, 70)) if type(n) is int else 0
@@ -315,6 +316,13 @@ class MiniWindow:
         from .desktop import _invoke
         key = "transparency_mini" if self.active else "transparency_main"
         _invoke(self.win, lambda: setattr(self.win.native, "Opacity", 1 - self.settings[key] / 100))
+
+    def set_close_to(self, value):
+        if value not in ("tray", "mini"):
+            raise ValueError("tray 또는 mini 여야 합니다")
+        self.settings["close_to"] = value
+        self.save()
+        return self.settings.copy()
 
     def set_transparency(self, mode, value):
         if mode not in ("main", "mini") or type(value) is not int or not 0 <= value <= 70:

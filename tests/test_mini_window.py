@@ -185,3 +185,27 @@ def test_taskbar_falls_back_to_show_in_taskbar(tmp_path):
     assert f.ShowInTaskbar is False
     mini._set_taskbar(f, True)
     assert f.ShowInTaskbar is True
+
+
+def test_close_to_setting_saved_and_validated(tmp_path):
+    import pytest
+    mini = MiniWindow(Mock(), tmp_path / 'mini.json')
+    assert mini.settings['close_to'] == 'mini'   # 기본: 미니 창으로
+    mini.set_close_to('tray')
+    assert MiniWindow(Mock(), mini.path).settings['close_to'] == 'tray'
+    with pytest.raises(ValueError):
+        mini.set_close_to('quit')
+    assert window_settings({'close_to': 'x'})['close_to'] == 'mini'
+
+
+def test_closing_large_window_switches_to_mini_when_chosen(tmp_path):
+    from app.desktop import Desk
+    desk = Desk.__new__(Desk)
+    desk.quitting, desk.tray, desk.win = False, object(), Mock()
+    desk.mini = MiniWindow(desk, tmp_path / 'mini.json')
+    desk.mini.show = Mock()
+    desk.mini.set_close_to('mini')
+    assert desk.on_closing() is False
+    import time; time.sleep(0.1)
+    desk.mini.show.assert_called_once()
+    desk.win.hide.assert_not_called()
