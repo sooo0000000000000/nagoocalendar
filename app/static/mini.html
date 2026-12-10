@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>미니 캘린더</title>
-  <link rel="stylesheet" href="/static/mini.css?v=1">
-  <script defer src="/static/mini.js?v=1"></script>
+  <link rel="stylesheet" href="/static/mini.css?v=2">
+  <script defer src="/static/mini.js?v=2"></script>
   <script defer src="/static/opacity.js?v=1"></script>
 </head>
 <body>
@@ -32,10 +32,16 @@
   </nav>
   <div class="weekdays" aria-hidden="true"><span>일</span><span>월</span><span>화</span><span>수</span><span>목</span><span>금</span><span>토</span></div>
   <section id="days" aria-label="월간 달력"></section>
+  <div id="split" role="separator" aria-orientation="horizontal" aria-label="달력과 일정 칸 크기 조절" title="끌어서 달력·일정 크기 조절 (두 번 누르면 처음 크기)" hidden></div>
   <section class="agenda" hidden aria-labelledby="agenda-title">
     <div class="agenda-heading"><h2 id="agenda-title">오늘 일정</h2><span id="count"></span></div>
     <div id="events"><p class="empty">일정을 불러오는 중…</p></div>
   </section>
+  <div id="scope" class="scope" role="dialog" aria-modal="true" aria-labelledby="scope-text" hidden>
+    <div class="scope-card"><p id="scope-text"></p><p class="scope-hint">반복 일정 완료는 이 프로그램에만 기록돼요</p>
+      <div class="scope-btns"><button id="scope-this">이 날짜만</button><button id="scope-all">반복 전체</button><button id="scope-no">취소</button></div></div>
+  </div>
+  <div id="toast" class="mini-toast" role="status" hidden></div>
   <span id="status" class="sr-only" role="status" aria-live="polite"></span>
 <div class="resize-edge left" data-edge="left" aria-hidden="true"></div><div class="resize-edge right" data-edge="right" aria-hidden="true"></div><div class="resize-edge top" data-edge="top" aria-hidden="true"></div><div class="resize-edge bottom" data-edge="bottom" aria-hidden="true"></div><div class="resize-edge topleft" data-edge="topleft" aria-hidden="true"></div><div class="resize-edge topright" data-edge="topright" aria-hidden="true"></div><div class="resize-edge bottomleft" data-edge="bottomleft" aria-hidden="true"></div><div class="resize-edge bottomright" data-edge="bottomright" aria-hidden="true"></div>
 </body>

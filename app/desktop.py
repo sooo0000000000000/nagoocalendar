@@ -151,12 +151,12 @@ class MainApi:
         self._desk.mini.pin(bool(on))
         return self.ready()
 
-    def open_main(self, day=None):
-        self._desk.mini.open_main(day)
+    def open_main(self, day=None, event_id=None):
+        self._desk.mini.open_main(day, event_id)
         return True
 
-    def mini_agenda(self, opened):
-        return self._desk.mini.agenda(opened)
+    def mini_agenda(self, opened, delta=None):
+        return self._desk.mini.agenda(opened, delta)
 
     def mini_drag(self, action, dx=0, dy=0, initial=None):
         return self._desk.mini.drag_bounds(action, dx, dy, initial)

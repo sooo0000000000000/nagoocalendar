@@ -2,6 +2,7 @@
 import json
 import logging
 import threading
+import time
 from datetime import date
 
 
@@ -120,7 +121,7 @@ class MiniWindow:
             f.ShowInTaskbar = not small
             f.FormBorderStyle = getattr(FormBorderStyle, "None") if small else FormBorderStyle.Sizable
             f.MinimumSize = Size(int((280 if small else 900) * scale),
-                                 int(((452 if self.settings["agenda_open"] else 292) if small else 600) * scale))
+                                 int(((400 if self.settings["agenda_open"] else 292) if small else 600) * scale))
             x = bounds.get("x")
             y = bounds.get("y")
             rect = Rectangle(int(x * scale) if x is not None else f.Left,
@@ -133,11 +134,47 @@ class MiniWindow:
             rect.Y = max(area.Top, min(rect.Y, area.Bottom - rect.Height))
             f.Bounds = rect
             f.TopMost = self.settings["pinned"] if small else False
-            f.Opacity = 1 - self.settings["transparency_mini" if small else "transparency_main"] / 100
             if not small and bounds.get("maximized"):
                 f.WindowState = FormWindowState.Maximized
             logging.info("Calendar mode=%s taskbar=%s", "mini" if small else "main", f.ShowInTaskbar)
         _invoke(self.win, apply)
+
+    # ---- 큰 창 ↔ 미니 전환: 잠깐 투명하게 감춘 채 크기·테두리를 바꾸고 살짝 페이드인 ----
+    # (테두리·작업표시줄 설정을 바꾸면 창이 다시 만들어지며 깜빡이는데, 그 과정을 안 보이게 한다)
+    def _target(self, small):
+        return 1 - self.settings["transparency_mini" if small else "transparency_main"] / 100
+
+    def _set_opacity(self, value):
+        from .desktop import _invoke
+        try:
+            _invoke(self.win, lambda: setattr(self.win.native, "Opacity", value))
+        except Exception:
+            pass
+
+    def _shown(self):
+        from .desktop import _invoke
+        box = {}
+        try:
+            _invoke(self.win, lambda: box.update(v=bool(self.win.native.Visible) and str(self.win.native.WindowState) != "Minimized"))
+        except Exception:
+            return False
+        return box.get("v") is True
+
+    def _fade(self, start, end, steps, pause=0.016):
+        for i in range(1, steps + 1):
+            self._set_opacity(start + (end - start) * i / steps)
+            if i < steps:
+                time.sleep(pause)
+
+    def _hide_for_switch(self, small_now):
+        if self._shown():
+            self._fade(self._target(small_now), 0.0, 3)
+        else:
+            self._set_opacity(0.0)
+
+    def _reveal(self, small):
+        time.sleep(0.04)   # 새 화면이 한 번 그려질 틈
+        self._fade(0.0, self._target(small), 5)
 
     def show(self):
         if self.active:
@@ -145,30 +182,37 @@ class MiniWindow:
             return
         self.capture_large()
         self.tracking = False
+        self._hide_for_switch(False)
+        self.win.evaluate_js("window.setMiniMode(true)")   # 큰 화면을 먼저 감춰 작은 크기로 다시 그리지 않게
         self.apply_bounds(self.settings, True)
         self.active = True
         self.settings["mini_mode"] = True
         self.tracking = True
-        self.win.evaluate_js("window.setMiniMode(true)")
         self.desk.show()
+        self._reveal(True)
         self.geometry()
         self.save()
 
-    def open_main(self, day=None):
+    def open_main(self, day=None, event_id=None):
         if day:
             day = date.fromisoformat(day).isoformat()
+        switched = False
         if self.active:
             self.geometry()
-            self.save()
             self.tracking = False
             self.active = False
             self.settings["mini_mode"] = False
             self.save()
-            self.win.evaluate_js("window.setMiniMode(false)")
+            self._hide_for_switch(True)
             self.apply_bounds(self.large or dict(width=1440, height=920, maximized=True), False)
+            self.win.evaluate_js("window.setMiniMode(false)")
+            switched = True
         self.desk.show()
         if day:
-            self.win.evaluate_js(f"window.openMiniDay?.({json.dumps(day)})")
+            args = json.dumps(day) + (", " + json.dumps(str(event_id)) if event_id else "")
+            self.win.evaluate_js(f"window.openMiniDay?.({args})")
+        if switched:
+            self._reveal(False)
 
     def apply_pin(self, on):
         from .desktop import _invoke
@@ -180,14 +224,17 @@ class MiniWindow:
         self.settings["pinned"] = on
         self.save()
 
-    def agenda(self, opened):
+    def agenda(self, opened, delta=None):
         opened = bool(opened)
         if not self.active or opened == self.settings["agenda_open"]:
             return self.settings
         self.geometry()
         self.tracking = False
         bounds = dict(self.settings)
-        bounds["height"] = max(452 if opened else 292, bounds["height"] + (160 if opened else -160))
+        # delta: 화면이 계산한 일정 칸 높이 (없으면 160)
+        step = int(delta) if type(delta) in (int, float) and 60 <= abs(delta) <= 900 else (160 if opened else -160)
+        step = abs(step) if opened else -abs(step)
+        bounds["height"] = max(400 if opened else 292, bounds["height"] + step)
         self.settings["agenda_open"] = opened
         self.apply_bounds(bounds, True)
         self.tracking = True

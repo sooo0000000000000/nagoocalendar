@@ -2241,12 +2241,19 @@ $("#font-del").onclick = () => {
 syncFontUi();
 
 // 미니 창에서 선택한 날짜를 큰 달력으로 연결한다.
-window.openMiniDay = async (day) => {
+// 일정을 눌러 왔으면(id) 그 일정의 자세히 보기(수정 창)까지 연다.
+window.openMiniDay = async (day, id) => {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return;
   document.querySelector('[data-view="cal"]')?.click();
   selected = day; const d = parseYmd(day); view = new Date(d.getFullYear(), d.getMonth(), 1);
-  await loadEvents({fresh:false});
+  const shown = loadEvents({fresh:false});
+  if (!id) { await shown; return; }
+  let ev = events.find((x) => x.id === id);
+  if (!ev) { await shown; ev = events.find((x) => x.id === id); }
+  if (ev) openEdit(ev); else toast("일정을 찾지 못했어요. 달력에서 다시 골라 주세요");
 };
+// 미니 창(같은 창 안의 iframe)이 큰 창과 똑같이 그리고 체크하도록 쓰는 함수들
+window.calApi = { colorOf, sortDay, mergeDups, visible, whenText, toggleDone, seriesPrefix };
 function enableMiniButton() {
   if (!window.pywebview?.api?.open_mini) return;
   const button = document.getElementById("open-mini");
