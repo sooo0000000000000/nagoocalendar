@@ -674,6 +674,15 @@ body.resizing { cursor: col-resize; user-select: none; }
 .range-row input[type=range]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
 .hint.err:empty { display: none; }
 .hint.err { color: var(--danger, #c0392b); }
+/* 묶음 안의 작은 접기 (네이버 범주): 소제목 모양 그대로, 오른쪽 화살표 */
+.sub-group > summary { list-style: none; display: flex; align-items: center; justify-content: space-between; height: 28px; margin-bottom: 4px;
+  padding: 0 8px; border-radius: 6px; font-size: 12px; color: var(--muted); cursor: pointer; user-select: none; }
+.sub-group > summary::-webkit-details-marker { display: none; }
+.sub-group > summary:hover { background: color-mix(in oklab, var(--text) 4%, transparent); }
+.sub-group > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.sub-group > summary::after { content: ""; width: 6px; height: 6px; margin-right: 5px; border-right: 1.5px solid var(--muted); border-bottom: 1.5px solid var(--muted);
+  transform: translateY(-2px) rotate(45deg); transition: transform 180ms var(--ease); }
+.sub-group[open] > summary::after { transform: translateY(1px) rotate(-135deg); }
 .seg.seg-2 { grid-template-columns: repeat(2, 1fr); }
 /* 설정 안 단추도 다른 칸들과 같은 왼쪽 선(8px)에 맞추고, 설명 아래로 숨 쉴 틈 */
 .side section > .btn { margin-left: 8px; }

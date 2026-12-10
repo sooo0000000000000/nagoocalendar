@@ -2273,7 +2273,7 @@ window.setMiniVisible = on => {
 };
 // 큰 창 ↔ 미니 전환 직후: iOS 처럼 살짝 작게 시작해 커지며 자리 잡는다 (transform·opacity 만 → GPU 합성, 가볍다)
 // 설정 묶음: 펼침 상태 기억 (처음엔 '캘린더 연결'만 펼침)
-document.querySelectorAll(".side-group").forEach((g) => {
+document.querySelectorAll(".side-group, .sub-group").forEach((g) => {
   const key = "sideGroup:" + g.dataset.group;
   const saved = localStorage.getItem(key);
   if (saved !== null) g.open = saved === "1";

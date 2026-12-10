@@ -393,19 +393,39 @@ class Desk:
         except Exception as e:
             logging.info("빠른 추가를 열지 못함: %s", e)
 
-    def toggle(self):
-        """단축키: 창이 맨 앞에 있으면 트레이로 숨기고, 아니면 꺼내서 맨 앞으로."""
+    def _in_front(self):
+        """창이 보이고 맨 앞에 있는지."""
         try:
             import ctypes
             st = {}
             _invoke(self.win, lambda: st.update(v=bool(self.win.native.Visible), h=int(self.win.native.Handle.ToInt64())))
-            if st.get("v") and ctypes.windll.user32.GetForegroundWindow() == st.get("h") and self.tray is not None:
-                self.win.hide()
-                self.set_hidden(True)
-                return
+            return bool(st.get("v")) and ctypes.windll.user32.GetForegroundWindow() == st.get("h")
         except Exception:
-            pass
-        self.show()
+            return False
+
+    def _hide_to_tray(self):
+        self.win.hide()
+        self.set_hidden(True)
+
+    def toggle(self):
+        """단축키 '큰 창 열기': 큰 창이 맨 앞에 있으면 트레이로 숨기고, 아니면 큰 창으로 꺼낸다 (미니 모드였으면 큰 창으로 바꾼다)."""
+        mini = bool(self.mini and self.mini.active)
+        if not mini and self.tray is not None and self._in_front():
+            self._hide_to_tray()
+            return
+        if mini:
+            self.mini.open_main()
+        else:
+            self.show()
+
+    def toggle_mini(self):
+        """단축키 '미니 창 열기': 미니 창이 맨 앞에 있으면 트레이로 숨기고, 아니면 미니 창으로 꺼낸다."""
+        if self.mini is None:
+            return
+        if self.mini.active and self.tray is not None and self._in_front():
+            self._hide_to_tray()
+            return
+        self.mini.show()
 
     def quit(self):
         if self.mini:
@@ -470,6 +490,8 @@ def start_server(desk, ready: threading.Event, box: dict):
             hks["open"] = Hotkey(cfg, desk.toggle)
             hks["quick"] = Hotkey(cfg, lambda: desk.quick_add(hks["quick"].cfg), name="quickAdd",
                                   default={"enabled": True, "keys": "Ctrl+Alt+N", "board": "", "folder": ""})
+            hks["mini"] = Hotkey(cfg, desk.toggle_mini, name="miniHotkey",
+                                 default={"enabled": True, "keys": "Ctrl+Alt+M"})
             fastapi_app.state.hotkeys = hks
         except Exception as e:
             logging.info("단축키를 쓸 수 없음: %s", e)

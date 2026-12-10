@@ -125,8 +125,12 @@
       box.append(el("p", "hint", auto.stale ? "프로그램 위치가 바뀌었어요. 껐다 다시 켜면 새 위치로 맞춰져요" : "PC 를 켜고 로그인하면 창 없이 트레이에서 시작해서, 알림과 단축키가 바로 동작해요"));
       box.append(el("div", "hk-sep"));
     }
-    block("open", "단축키로 창 열기", "어느 프로그램을 쓰고 있든 누르면 캘린더 창이 앞으로 나와요 (트레이에 있어도). 창이 맨 앞에 있을 때 누르면 다시 트레이로 숨겨요");
-    const sep = el("div", "hk-sep"); box.append(sep);
+    block("open", "단축키로 큰 창 열기", "어느 프로그램을 쓰고 있든 누르면 큰 캘린더 창이 앞으로 나와요 (트레이·미니 창이어도). 큰 창이 맨 앞에 있을 때 누르면 트레이로 숨겨요");
+    box.append(el("div", "hk-sep"));
+    if (st.mini) {
+      block("mini", "단축키로 미니 창 열기", "누르면 미니 달력으로 나와요 (큰 창이었으면 미니로 바꿔요). 미니 창이 맨 앞에 있을 때 누르면 트레이로 숨겨요");
+      box.append(el("div", "hk-sep"));
+    }
     if (block("quick", "단축키로 할 일 빠른 추가", "누르면 바로 할 일 → 아래에서 고른 폴더에 새 카드 편집 창이 열려요. 제목·내용을 쓰고 닫으면 저장돼요")) target();
     box.append(el("p", "hint", "단축키는 Ctrl · Alt · Win 중 하나와 글쇠를 함께 눌러 정해요 (F1~F24 는 혼자 써도 돼요)"));
     const all = el("button", "btn ghost small hk-all", "단축키 모두 보기 (Ctrl+/)"); all.type = "button";

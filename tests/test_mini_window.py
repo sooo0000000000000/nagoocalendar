@@ -209,3 +209,22 @@ def test_closing_large_window_switches_to_mini_when_chosen(tmp_path):
     import time; time.sleep(0.1)
     desk.mini.show.assert_called_once()
     desk.win.hide.assert_not_called()
+
+
+def test_hotkeys_open_large_or_mini(tmp_path):
+    from app.desktop import Desk
+    desk = Desk.__new__(Desk)
+    desk.quitting, desk.tray, desk.win = False, object(), Mock()
+    desk.mini = Mock(active=True)
+    desk.show = Mock()
+    desk._in_front = lambda: True
+    desk.toggle()                      # 미니 모드에서 '큰 창 열기' → 큰 창으로 바꾼다 (숨기지 않는다)
+    desk.mini.open_main.assert_called_once()
+    desk.win.hide.assert_not_called()
+    desk.set_hidden = Mock()
+    desk.toggle_mini()                 # 미니 창이 맨 앞 → 트레이로
+    desk.win.hide.assert_called_once()
+    desk.mini.active = False
+    desk._in_front = lambda: True
+    desk.toggle_mini()                 # 큰 창일 때 '미니 창 열기' → 미니로
+    desk.mini.show.assert_called_once()

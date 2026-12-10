@@ -856,7 +856,7 @@ def alarms_snooze(body: dict):
     return {"queue": alarms.queue()}
 
 
-HOTKEY_NAMES = {"open": "창 열기", "quick": "할 일 빠른 추가"}
+HOTKEY_NAMES = {"open": "큰 창 열기", "mini": "미니 창 열기", "quick": "할 일 빠른 추가"}
 
 
 @app.get("/api/app/hotkey")
