@@ -2271,6 +2271,13 @@ enableMiniButton();
 window.setMiniVisible = on => {
   document.getElementById("mini-frame")?.contentWindow?.setMiniVisible?.(on);
 };
+// 큰 창 ↔ 미니 전환 직후: iOS 처럼 살짝 작게 시작해 커지며 자리 잡는다 (transform·opacity 만 → GPU 합성, 가볍다)
+window.playEnter = (mode) => {
+  if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  const t = mode === "mini" ? document.getElementById("mini-frame") : document.querySelector(".app");
+  t?.animate([{ transform: "scale(.96)", opacity: 0.55 }, { transform: "none", opacity: 1 }],
+    { duration: 240, easing: "cubic-bezier(.32,.72,0,1)" });
+};
 window.setMiniMode = on => {
   const frame = document.getElementById("mini-frame");
   document.body.classList.toggle("mini-mode", on);

@@ -372,6 +372,7 @@ class Desk:
     def show(self):
         bring_to_front(self.win)
         if self.mini and self.mini.active:
+            self.mini.refresh_taskbar()
             self.mini.apply_pin(self.mini.settings["pinned"])
             self.mini.visibility(True)
         if self.hidden:

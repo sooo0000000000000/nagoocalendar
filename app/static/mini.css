@@ -39,13 +39,16 @@ body:not(:has(.agenda:not([hidden]))) #days{border-bottom:0}
 #split::after{content:"";position:absolute;width:26px;height:3px;border-radius:2px;background:var(--muted);opacity:.35}
 #split{position:relative}#split:hover::after,#split.on::after{opacity:.8}
 .event-wrap{display:block}
-.event{display:flex;align-items:flex-start;gap:7px;padding:4px 3px;border-radius:6px}
+.event{position:relative;display:flex;align-items:flex-start;gap:7px;padding:4px 3px;border-radius:6px}
 .event:hover{background:var(--soft)}
-.event .box{flex:none;width:14px;height:14px;margin:5px 0 0;accent-color:var(--accent);cursor:pointer}
+/* 완료 체크: 큰 달력처럼 마우스를 올렸을 때만 (색 막대 자리에 겹쳐 나타난다) */
+.event>.box{position:absolute;left:2px;top:7px;z-index:1;width:14px;height:14px;margin:0;accent-color:var(--accent);cursor:pointer;opacity:0;transition:opacity 120ms}
+.event:hover>.box,.event>.box:focus-visible{opacity:1}
+.event:hover .event-dot{opacity:0}
 .event .box:disabled{cursor:default;opacity:.5}
-.card-mark{flex:none;width:12px;height:12px;margin:6px 1px 0;border:1.5px solid var(--muted);border-radius:3px;opacity:.7}
+.card-mark{display:none}
 .event-main{flex:1;min-width:0;display:flex;align-items:stretch;gap:8px;padding:0;min-height:0;text-align:left;background:none!important;border-radius:4px}
-.event-main .event-dot{height:auto;min-height:18px;align-self:stretch}
+.event-main{gap:10px}.event-main .event-dot{height:auto;min-height:18px;align-self:stretch;margin-left:5px;transition:opacity 120ms}
 .event.done .event-title{text-decoration:line-through;color:var(--muted)}
 .event.done .event-dot{opacity:.45}
 .event-memo{display:block;font-size:10px;color:var(--muted);opacity:.85;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

@@ -168,8 +168,20 @@ def test_native_taskbar_hidden_only_in_mini_mode(tmp_path):
     mini = MiniWindow(Mock(), tmp_path / 'mini.json')
     mini.win = Mock()
     mini.win.native = SimpleNamespace(_scale=1, Left=100, Top=100, ShowInTaskbar=True)
+    shown = []
+    mini._set_taskbar = lambda f, show: shown.append(show)
     with patch.dict(sys.modules, modules), patch('app.desktop._invoke', side_effect=lambda win, fn: fn()):
         mini.apply_bounds(dict(x=100, y=100, width=280, height=292), True)
-        assert mini.win.native.ShowInTaskbar is False
+        assert shown == [False]
         mini.apply_bounds(dict(x=100, y=100, width=1200, height=800), False)
-        assert mini.win.native.ShowInTaskbar is True
+        assert shown == [False, True]
+
+
+def test_taskbar_falls_back_to_show_in_taskbar(tmp_path):
+    from types import SimpleNamespace
+    mini = MiniWindow(Mock(), tmp_path / 'mini.json')
+    f = SimpleNamespace(ShowInTaskbar=True, Handle=None)   # Handle 이 없어 ITaskbarList 가 실패
+    mini._set_taskbar(f, False)
+    assert f.ShowInTaskbar is False
+    mini._set_taskbar(f, True)
+    assert f.ShowInTaskbar is True

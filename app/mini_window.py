@@ -2,8 +2,32 @@
 import json
 import logging
 import threading
-import time
 from datetime import date
+
+
+def _taskbar_button(hwnd, show):
+    """작업표시줄 단추만 빼거나 다시 넣는다 (ITaskbarList). ShowInTaskbar 와 달리 창을 다시 만들지 않아 빠르고 깜빡이지 않는다."""
+    import ctypes
+    from ctypes import wintypes, c_void_p, byref, POINTER, WINFUNCTYPE, HRESULT
+
+    class GUID(ctypes.Structure):
+        _fields_ = [("a", ctypes.c_ulong), ("b", ctypes.c_ushort), ("c", ctypes.c_ushort), ("d", ctypes.c_ubyte * 8)]
+
+    def guid(s):
+        g = GUID()
+        ctypes.oledll.ole32.CLSIDFromString(ctypes.c_wchar_p(s), byref(g))
+        return g
+
+    ctypes.windll.ole32.CoInitializeEx(None, 2)   # UI 스레드는 이미 초기화돼 있다 (결과 무시)
+    p = c_void_p()
+    ctypes.oledll.ole32.CoCreateInstance(byref(guid("{56FDF344-FD6D-11d0-958A-006097C9A090}")), None, 1,
+                                        byref(guid("{56FDF342-FD6D-11d0-958A-006097C9A090}")), byref(p))
+    vt = ctypes.cast(p, POINTER(POINTER(c_void_p)))[0]
+    try:
+        WINFUNCTYPE(HRESULT, c_void_p)(vt[3])(p)                                   # HrInit
+        WINFUNCTYPE(HRESULT, c_void_p, wintypes.HWND)(vt[4 if show else 5])(p, hwnd)   # AddTab / DeleteTab
+    finally:
+        WINFUNCTYPE(ctypes.c_ulong, c_void_p)(vt[2])(p)                            # Release
 
 
 def window_settings(value):
@@ -118,7 +142,7 @@ class MiniWindow:
             from System.Windows.Forms import FormWindowState, FormBorderStyle, Screen
             f = self.win.native
             scale = float(getattr(f, "_scale", 1))
-            f.ShowInTaskbar = not small
+            self._set_taskbar(f, not small)
             f.FormBorderStyle = getattr(FormBorderStyle, "None") if small else FormBorderStyle.Sizable
             f.MinimumSize = Size(int((280 if small else 900) * scale),
                                  int(((400 if self.settings["agenda_open"] else 292) if small else 600) * scale))
@@ -139,8 +163,25 @@ class MiniWindow:
             logging.info("Calendar mode=%s taskbar=%s", "mini" if small else "main", f.ShowInTaskbar)
         _invoke(self.win, apply)
 
-    # ---- 큰 창 ↔ 미니 전환: 잠깐 투명하게 감춘 채 크기·테두리를 바꾸고 살짝 페이드인 ----
-    # (테두리·작업표시줄 설정을 바꾸면 창이 다시 만들어지며 깜빡이는데, 그 과정을 안 보이게 한다)
+    def _set_taskbar(self, f, show):
+        try:
+            if not f.ShowInTaskbar:
+                f.ShowInTaskbar = True   # 예전 판이 꺼 둔 경우 한 번만 되돌린다
+            _taskbar_button(f.Handle.ToInt64(), show)
+        except Exception:
+            f.ShowInTaskbar = show       # 안 되면 예전 방식 (느리지만 확실)
+
+    def refresh_taskbar(self):
+        """미니 모드에서 창을 다시 보일 때 작업표시줄 단추가 되살아나지 않게."""
+        if not self.active:
+            return
+        from .desktop import _invoke
+        try:
+            _invoke(self.win, lambda: self._set_taskbar(self.win.native, False))
+        except Exception:
+            pass
+
+    # ---- 큰 창 ↔ 미니 전환: 바꾸는 동안만 창을 감추고(수십 ms), 다 바뀌면 바로 보인 뒤 화면 안에서 확대 애니메이션 ----
     def _target(self, small):
         return 1 - self.settings["transparency_mini" if small else "transparency_main"] / 100
 
@@ -151,30 +192,15 @@ class MiniWindow:
         except Exception:
             pass
 
-    def _shown(self):
-        from .desktop import _invoke
-        box = {}
-        try:
-            _invoke(self.win, lambda: box.update(v=bool(self.win.native.Visible) and str(self.win.native.WindowState) != "Minimized"))
-        except Exception:
-            return False
-        return box.get("v") is True
-
-    def _fade(self, start, end, steps, pause=0.016):
-        for i in range(1, steps + 1):
-            self._set_opacity(start + (end - start) * i / steps)
-            if i < steps:
-                time.sleep(pause)
-
     def _hide_for_switch(self, small_now):
-        if self._shown():
-            self._fade(self._target(small_now), 0.0, 3)
-        else:
-            self._set_opacity(0.0)
+        self._set_opacity(0.0)
 
     def _reveal(self, small):
-        time.sleep(0.04)   # 새 화면이 한 번 그려질 틈
-        self._fade(0.0, self._target(small), 5)
+        self._set_opacity(self._target(small))
+        try:   # 화면 안 애니메이션 (GPU 합성만 써서 가볍다). 기다리지 않는다
+            self.win.run_js(f"window.playEnter?.({json.dumps('mini' if small else 'main')})")
+        except Exception:
+            pass
 
     def show(self):
         if self.active:
