@@ -1398,6 +1398,17 @@ def kanban_column(req: KColumn, board: str | None = None):
     return {"name": run(lambda: k.add_column(req.name))}
 
 
+class KColumnRename(BaseModel):
+    old: str
+    new: str
+
+
+@app.post("/api/kanban/column/rename")
+def kanban_column_rename(req: KColumnRename, board: str | None = None):
+    k = kb(board)
+    return {"name": run(lambda: k.rename_column(req.old, req.new))}
+
+
 # ---------- 휴지통 (캘린더·할 일) + 30일 지난 백업 정리 ----------
 def _cal_trash_item(path):
     b = json.loads(path.read_text(encoding="utf-8"))

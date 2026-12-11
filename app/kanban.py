@@ -934,3 +934,32 @@ class Kanban:
             raise ValueError("같은 이름의 열(폴더)이 있습니다.")
         p.mkdir()
         return name
+
+    def rename_column(self, old: str, new: str):
+        """열(보드 바로 아래 폴더) 이름 바꾸기. 안의 메모는 그대로 따라가고, 카드 순서도 새 이름으로 옮긴다."""
+        new = new.strip()
+        if not old or "/" in old:
+            raise ValueError("이 열은 이름을 바꿀 수 없습니다.")
+        if not new or BAD_NAME.search(new) or new.startswith("."):
+            raise ValueError('열 이름에 \\ / : * ? " < > | 는 쓸 수 없고 . 으로 시작할 수 없습니다.')
+        src = self._safe(old)
+        if not src.is_dir() or src.parent.resolve() != self.root.resolve():
+            raise ValueError("열(폴더)을 찾을 수 없습니다.")
+        if new == old:
+            return new
+        dst = self.root / new
+        if dst.exists() and dst.resolve() != src:   # 대소문자만 바꾸는 건 허용
+            raise ValueError("같은 이름의 열(폴더)이 있습니다.")
+        try:
+            os.rename(src, dst)
+        except OSError as e:
+            raise ValueError(f"이름을 바꾸지 못했어요 (열려 있는 파일이 있는지 확인해 주세요): {e.strerror or e}")
+        order = self.cfg.setdefault("order", {})
+        pre = old + "/"
+        fix = lambda i: new + "/" + i[len(pre):] if i.startswith(pre) else i
+        for k in list(order):
+            order[k] = [fix(i) for i in order[k]]
+        if old in order:
+            order[new] = order.pop(old)
+        self.save_cfg()
+        return new

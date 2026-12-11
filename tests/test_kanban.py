@@ -25,6 +25,18 @@ def test_board_and_cards(boards):
         k.create("1. 진행중", "나쁜/이름")
 
 
+def test_rename_column(boards):
+    k = boards.first()
+    k.set_order("1. 진행중", ["1. 진행중/보고서 쓰기.md"])
+    assert k.rename_column("1. 진행중", " 1. 하는 중 ") == "1. 하는 중"
+    assert [c["key"] for c in k.board()["columns"]] == ["1. 하는 중", "2. 완료"]
+    assert k.cfg["order"]["1. 하는 중"] == ["1. 하는 중/보고서 쓰기.md"]
+    assert "초안" in k.get("1. 하는 중/보고서 쓰기.md")["body"]
+    for old, new in [("1. 하는 중", "2. 완료"), ("1. 하는 중", "나쁜/이름"), ("", "x"), ("없는 열", "x"), ("../밖", "x")]:
+        with pytest.raises(ValueError):
+            k.rename_column(old, new)
+
+
 def test_versions_and_restore(boards):
     k = boards.first()
     cid = "1. 진행중/보고서 쓰기.md"

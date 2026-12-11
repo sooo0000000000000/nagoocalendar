@@ -131,6 +131,7 @@ const KB = {};
   };
   const doneKey = () => {
     if (opts.groupBy !== "folder" || !board) return null;
+    if (opts.doneCol === false) return null; // 지정 해제: 이름에 완료가 있어도 완료 열로 보지 않음
     return opts.doneCol ?? (board.columns.find((c) => /완료|done/i.test(c.key))?.key || null);
   };
   const propStr = (v) => (Array.isArray(v) ? v.join(", ") : v == null ? "" : String(v));
@@ -987,15 +988,36 @@ const KB = {};
     const cols = columns(), i = cols.indexOf(key);
     if (i > 0) act("왼쪽으로 옮기기", () => moveCol(key, -1));
     if (i < cols.length - 1) act("오른쪽으로 옮기기", () => moveCol(key, 1));
+    if (opts.groupBy === "folder" && key) act("이름 바꾸기", () => renameColumn(key));
     act(opts.collapsed.includes(key) ? "펼치기" : "접기", () => toggleCollapse(key));
     act("숨기기", () => { opts.hiddenCols.push(key); save(); render(); toast(`'${colLabel(key)}' 열을 숨겼어요. 보기 옵션에서 다시 보이게 할 수 있어요`); });
-    if (opts.groupBy === "folder") act("완료 열로 지정", () => { opts.doneCol = key; opts.dimDone = true; save(); render(); });
+    if (opts.groupBy === "folder") {
+      if (doneKey() === key) act("완료 열 지정 해제", () => { opts.doneCol = false; save(); render(); });
+      else act("완료 열로 지정", () => { opts.doneCol = key; opts.dimDone = true; save(); render(); });
+    }
     placePop(pop, anchor);
   }
   function moveCol(key, d) {
     const cols = columns(), i = cols.indexOf(key);
     cols.splice(i, 1); cols.splice(i + d, 0, key);
     opts.colOrder = cols; save(); render();
+  }
+  async function renameColumn(key) {
+    const name = prompt("열(폴더) 새 이름", key);
+    if (name == null || !name.trim() || name.trim() === key) return;
+    let nk;
+    try { nk = (await kapi("/api/kanban/column/rename", { method: "POST", body: JSON.stringify({ old: key, new: name.trim() }) })).name; }
+    catch (e) { toast(e.message); return; }
+    // 열에 붙여 둔 색·한도·접기·숨김·순서·완료 열 지정을 새 이름으로 옮긴다
+    const swap = (k) => (k === key ? nk : k);
+    if (key in opts.colColors) { opts.colColors[nk] = opts.colColors[key]; delete opts.colColors[key]; }
+    if (key in opts.wip) { opts.wip[nk] = opts.wip[key]; delete opts.wip[key]; }
+    opts.collapsed = opts.collapsed.map(swap); opts.hiddenCols = opts.hiddenCols.map(swap); opts.colOrder = opts.colOrder.map(swap);
+    if (opts.doneCol === key) opts.doneCol = nk;
+    else if (opts.doneCol == null && doneKey() === key && !/완료|done/i.test(nk)) opts.doneCol = nk;   // 이름으로 자동 지정됐던 완료 열은 이름이 바뀌어도 유지
+    const f = opts.filter.folder || "";
+    if (f === key || f.startsWith(key + "/")) opts.filter.folder = nk + f.slice(key.length);
+    save(); await load();
   }
   async function addColumn() {
     const name = prompt("새 열(폴더) 이름");
