@@ -4,8 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>미니 캘린더</title>
-  <link rel="stylesheet" href="/static/mini.css?v=3">
-  <script defer src="/static/mini.js?v=2"></script>
+  <link rel="stylesheet" href="/static/mini.css?v=5">
+  <script defer src="/static/mini.js?v=3"></script>
   <script defer src="/static/opacity.js?v=1"></script>
 </head>
 <body>
@@ -28,13 +28,13 @@
   <span class="sr-only" data-opacity-error role="status"></span>
   <nav aria-label="월 이동">
     <h1 id="month"></h1>
-    <div class="tools"><button id="today">오늘</button><button id="prev" aria-label="이전 달">‹</button><button id="next" aria-label="다음 달">›</button></div>
+    <div class="tools nav-tools"><button id="today" title="오늘로 (T)">오늘</button><button id="prev" aria-label="이전 달" title="이전 달 (←)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 6-6 6 6 6"/></svg></button><button id="next" aria-label="다음 달" title="다음 달 (→)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></button></div>
   </nav>
   <div class="weekdays" aria-hidden="true"><span>일</span><span>월</span><span>화</span><span>수</span><span>목</span><span>금</span><span>토</span></div>
   <section id="days" aria-label="월간 달력"></section>
   <div id="split" role="separator" aria-orientation="horizontal" aria-label="달력과 일정 칸 크기 조절" title="끌어서 달력·일정 크기 조절 (두 번 누르면 처음 크기)" hidden></div>
   <section class="agenda" hidden aria-labelledby="agenda-title">
-    <div class="agenda-heading"><h2 id="agenda-title">오늘 일정</h2><span id="count"></span></div>
+    <div class="agenda-heading"><div class="ah-left"><h2 id="agenda-title">오늘 일정</h2><button id="add-ev" class="add-ev" aria-label="이 날짜에 일정 추가" title="이 날짜에 일정 추가 (N)"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/></svg></button></div><span id="count"></span></div>
     <div id="events"><p class="empty">일정을 불러오는 중…</p></div>
   </section>
   <div id="scope" class="scope" role="dialog" aria-modal="true" aria-labelledby="scope-text" hidden>

@@ -47,7 +47,9 @@ console.log('Mini theme: parent background/accent and theme changes passed');
   await context.selectDay('2026-12-09');
   assert.equal(vm.runInContext('agendaOpen',context),true);
   assert.deepEqual(changes,[true]);
-  await context.selectDay('2026-12-09');
+  await context.selectDay('2026-12-09');             // 같은 날짜: 더블클릭인지 잠깐 기다린다 (아직 열림)
+  assert.equal(vm.runInContext('agendaOpen',context),true);
+  await context.selectDay('2026-12-09', true);       // 기다린 뒤 접기
   assert.equal(vm.runInContext('agendaOpen',context),false);
   assert.deepEqual(changes,[true,false]);
   console.log('Mini agenda: first click opens, different day stays open, repeated day closes');

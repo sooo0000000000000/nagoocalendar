@@ -106,12 +106,17 @@ def test_agenda_expands_and_collapses_without_changing_position(tmp_path):
         assert small
         mini.settings.update({k: bounds[k] for k in ('x','y','width','height')})
     mini.apply_bounds = Mock(side_effect=apply)
-    mini.agenda(True)
-    assert mini.settings['height'] == 500
+    mini._apply_min_size = Mock()
+    mini.agenda(True)                  # 창이 최소 높이보다 작을 때만 최소 높이까지
+    assert mini.settings['height'] == MiniWindow.MIN_H_OPEN
     mini.agenda(True)
     assert mini.apply_bounds.call_count == 1
+    mini.agenda(False)                 # 접어도 사용자가 정한 크기 그대로
+    assert [mini.settings[k] for k in ('x','y','width','height')] == [120,100,350,MiniWindow.MIN_H_OPEN]
+    mini.settings['height'] = 600
+    mini.agenda(True)                  # 충분히 크면 창 크기를 바꾸지 않는다
+    assert mini.settings['height'] == 600 and mini.apply_bounds.call_count == 1
     mini.agenda(False)
-    assert [mini.settings[k] for k in ('x','y','width','height')] == [120,100,350,340]
     assert not MiniWindow(Mock(), mini.path).settings['agenda_open']
 
 

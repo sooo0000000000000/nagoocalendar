@@ -11,7 +11,8 @@
     let hk = null;
     try { hk = await api("/api/app/hotkey"); } catch {}
     const app = hk?.available ? [
-      [hk.open?.enabled ? hk.open.keys : "", "캘린더 창 열기 · 맨 앞이면 트레이로 숨기기 (다른 프로그램을 쓰는 중에도)"],
+      [hk.open?.enabled ? hk.open.keys : "", "큰 창 열기 · 맨 앞이면 트레이로 숨기기 (다른 프로그램을 쓰는 중에도)"],
+      [hk.mini?.enabled ? hk.mini.keys : "", "미니 창 열기 · 맨 앞이면 트레이로 숨기기"],
       [hk.quick?.enabled ? hk.quick.keys : "", "할 일 빠른 추가: 정해 둔 폴더에 새 카드 (다른 프로그램을 쓰는 중에도)"],
     ].filter((x) => x[0]) : [];
     const groups = [
@@ -25,7 +26,7 @@
       ["캘린더", [
         ["← / →", "이전 달 · 다음 달"],
         ["T", "오늘로"],
-        ["N", "선택한 날짜에 새 일정"],
+        ["N", "선택한 날짜에 새 일정 (미니 창에서도 ← → T N 이 같아요)"],
         ["끌기", "일정을 다른 날짜로 옮기기"],
         ["Ctrl+끌기", "일정을 그 날짜로 복사"],
         ["Ctrl+S / Ctrl+Enter", "일정 창에서 저장"],

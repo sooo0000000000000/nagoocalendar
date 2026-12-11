@@ -129,6 +129,13 @@ const LiveMD = (() => {
       }
     }
 
+    // 글머리 점: 들여쓴 깊이에 따라 ● ○ ■ (탭 = 4칸, 2칸 들여쓰기도 한 단계)
+    function bullet(indent) {
+      const depth = Math.floor(indent.replace(/\t/g, "    ").length / 2) % 3;
+      const e = widget("span", "lp-bullet" + (depth ? " l" + depth : ""), "•");
+      e.setAttribute("aria-hidden", "true");
+      return e;
+    }
     function taskBox(i, on) {
       const box = document.createElement("input"); box.type = "checkbox"; box.className = "lp-check"; box.checked = on;
       box.addEventListener("mousedown", (e) => {
@@ -177,10 +184,12 @@ const LiveMD = (() => {
           inQuote = !!q;
           if (!cur) continue;
           if (focused && active.has(i)) {   // 편집 중인 줄은 기호 그대로. 목록 점·체크박스만은 커서가 그 뒤에 있으면 그대로 보인다
+            const hm = !q && text.match(/^(#{1,6})\s+/);
+            if (hm) addCls(i, `lp-h lp-h${hm[1].length}`);   // 제목 줄은 고치는 동안에도 같은 크기 (줄이 들썩이지 않게)
             const lm = !q && caret && caret.line === i && text.match(/^(\s*)[-*+]\s+(\[( |x|X)\]\s?)?/);
             if (lm && caret.ch > lm[0].length) {
               if (lm[2]) replace(i, lm[1].length, lm[0].length, taskBox(i, lm[3].trim() !== ""));
-              else replace(i, lm[1].length, lm[0].length, widget("span", "lp-bullet", "•"));
+              else replace(i, lm[1].length, lm[0].length, bullet(lm[1]));
             }
             continue;
           }
@@ -208,7 +217,7 @@ const LiveMD = (() => {
             inline(i, text);
             continue;
           }
-          if ((m = body.match(/^(\s*)([-*+])\s+/))) { replace(i, p + m[1].length, p + m[0].length, widget("span", "lp-bullet", "•")); addCls(i, "lp-li"); inline(i, text); continue; }
+          if ((m = body.match(/^(\s*)([-*+])\s+/))) { replace(i, p + m[1].length, p + m[0].length, bullet(m[1])); addCls(i, "lp-li"); inline(i, text); continue; }
           if (!q && /^\s*(-{3,}|\*{3,}|_{3,})\s*$/.test(text)) { replace(i, 0, text.length, widget("span", "lp-hr")); continue; }
           inline(i, text);
         }

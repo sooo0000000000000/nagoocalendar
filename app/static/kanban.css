@@ -191,8 +191,15 @@ button.kb-tag:hover { background: color-mix(in oklab, var(--accent) 12%, transpa
 }
 .kb-body-view[hidden] { display: none; }
 .kb-body-view p { margin: 0; }
-.kb-body-view h3, .kb-body-view h4, .kb-body-view h5, .kb-body-view h6 { margin: 8px 0 4px; font-weight: 600; font-size: 15px; }
-.kb-body-view h3 { font-size: 17px; }
+/* 제목 단계 (카드 · 메모 보기 · 미리보기 공통): # > ## > ### > #### > ##### > ###### */
+:is(.kb-body-view, .kb-memo-md, .kb-dlg .editor-preview) :is(h1, h2, h3, h4, h5, h6) { margin: 0.7em 0 0.3em; font-weight: 600; line-height: 1.35; }
+:is(.kb-body-view, .kb-memo-md, .kb-dlg .editor-preview) h1 { font-size: 1.6em; }
+:is(.kb-body-view, .kb-memo-md, .kb-dlg .editor-preview) h2 { font-size: 1.4em; }
+:is(.kb-body-view, .kb-memo-md, .kb-dlg .editor-preview) h3 { font-size: 1.25em; }
+:is(.kb-body-view, .kb-memo-md, .kb-dlg .editor-preview) h4 { font-size: 1.12em; }
+:is(.kb-body-view, .kb-memo-md, .kb-dlg .editor-preview) h5 { font-size: 1.04em; }
+:is(.kb-body-view, .kb-memo-md, .kb-dlg .editor-preview) h6 { font-size: 1em; color: var(--text-2); }
+:is(.kb-body-view, .kb-memo-md) > :is(h1, h2, h3, h4, h5, h6):first-child { margin-top: 0; }
 .kb-body-view ul, .kb-body-view ol { margin: 4px 0; padding-left: 20px; }
 .kb-body-view ul.kb-tasklist { list-style: none; padding-left: 0; }
 .kb-body-view .kb-tasklist label { display: flex; gap: 8px; align-items: flex-start; cursor: pointer; }
@@ -243,7 +250,8 @@ button.kb-tag:hover { background: color-mix(in oklab, var(--accent) 12%, transpa
 }
 .kb-dlg .CodeMirror-cursor { border-left-color: var(--text); }
 .kb-dlg .CodeMirror-selected, .kb-dlg .CodeMirror-focused .CodeMirror-selected { background: color-mix(in oklab, var(--accent) 22%, transparent) !important; }
-.kb-dlg .cm-s-easymde .cm-header-1 { font-size: 1.4em; } .kb-dlg .cm-s-easymde .cm-header-2 { font-size: 1.25em; } .kb-dlg .cm-s-easymde .cm-header-3 { font-size: 1.1em; }
+/* 편집기 제목 크기는 줄(lp-hN)에서만 정한다. EasyMDE 기본 크기(제목4가 제목3보다 큰 등)는 끈다 — 겹치면 크기가 뒤죽박죽 */
+.kb-dlg .cm-s-easymde :is(.cm-header-1, .cm-header-2, .cm-header-3, .cm-header-4, .cm-header-5, .cm-header-6) { font-size: inherit; line-height: inherit; }
 .kb-dlg .cm-s-easymde .cm-link, .kb-dlg .cm-s-easymde .cm-url { color: var(--accent-ink); }
 .kb-dlg .cm-s-easymde .cm-quote, .kb-dlg .cm-s-easymde .cm-comment { color: var(--text-2); }
 .kb-dlg .CodeMirror .CodeMirror-placeholder { color: var(--muted); }
@@ -294,9 +302,13 @@ button.kb-tag:hover { background: color-mix(in oklab, var(--accent) 12%, transpa
 
 /* ---------- 실시간 미리보기 (커서 줄만 기호) ---------- */
 .kb-dlg .CodeMirror .lp-h { font-weight: 600; }
-.kb-dlg .CodeMirror .lp-h1 { font-size: 1.5em; line-height: 1.4; }
-.kb-dlg .CodeMirror .lp-h2 { font-size: 1.3em; line-height: 1.4; }
-.kb-dlg .CodeMirror .lp-h3 { font-size: 1.15em; }
+/* 제목 단계: # > ## > ### > #### > ##### > ###### (보기 화면과 같은 비율) */
+.kb-dlg .CodeMirror .lp-h1 { font-size: 1.6em; line-height: 1.35; }
+.kb-dlg .CodeMirror .lp-h2 { font-size: 1.4em; line-height: 1.35; }
+.kb-dlg .CodeMirror .lp-h3 { font-size: 1.25em; line-height: 1.4; }
+.kb-dlg .CodeMirror .lp-h4 { font-size: 1.12em; }
+.kb-dlg .CodeMirror .lp-h5 { font-size: 1.04em; }
+.kb-dlg .CodeMirror .lp-h6 { font-size: 1em; color: var(--text-2); }
 .kb-dlg .CodeMirror .lp-quote { border-left: 3px solid var(--line-strong); padding-left: 10px !important; color: var(--text-2); }
 .kb-dlg .CodeMirror .lp-done { color: var(--muted); }
 .kb-dlg .CodeMirror .lp-done .cm-variable-2, .kb-dlg .CodeMirror .lp-done span { text-decoration: line-through; text-decoration-color: var(--accent); }
@@ -308,7 +320,11 @@ button.kb-tag:hover { background: color-mix(in oklab, var(--accent) 12%, transpa
 .lp-check:hover { box-shadow: inset 0 0 0 1.5px var(--accent); }
 .lp-check:checked { background: var(--accent); box-shadow: none; }
 .lp-check:checked::after { content: ""; width: 8px; height: 4px; border-left: 2px solid #fff; border-bottom: 2px solid #fff; transform: translateY(-1px) rotate(-45deg); }
-.lp-bullet { display: inline-block; width: 16px; color: var(--muted); }
+/* 글머리 점: 글꼴과 상관없이 또렷한 동그라미 (안쪽 목록은 빈 원 · 네모) */
+.lp-bullet { display: inline-block; width: 18px; position: relative; color: transparent; vertical-align: baseline; user-select: none; }   /* 글자와 같은 줄 상자 → 점이 글자 세로 가운데 */
+.lp-bullet::before { content: ""; position: absolute; left: 5px; top: 50%; width: 6px; height: 6px; margin-top: -3px; border-radius: 50%; background: var(--text-2); }
+.lp-bullet.l1::before { background: none; box-shadow: inset 0 0 0 1.5px var(--text-2); }
+.lp-bullet.l2::before { border-radius: 1px; width: 5px; height: 5px; margin-top: -2.5px; }
 .lp-hr { display: inline-block; width: 100%; height: 1px; background: var(--line-strong); vertical-align: middle; }
 .kb-dlg .CodeMirror .lp-strong { font-weight: 700; }
 .kb-dlg .CodeMirror .lp-em { font-style: italic; }

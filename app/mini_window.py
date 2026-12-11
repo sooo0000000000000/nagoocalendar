@@ -146,7 +146,7 @@ class MiniWindow:
             self._set_taskbar(f, not small)
             f.FormBorderStyle = getattr(FormBorderStyle, "None") if small else FormBorderStyle.Sizable
             f.MinimumSize = Size(int((280 if small else 900) * scale),
-                                 int(((400 if self.settings["agenda_open"] else 292) if small else 600) * scale))
+                                 int(((self.MIN_H_OPEN if self.settings["agenda_open"] else self.MIN_H_CLOSED) if small else 600) * scale))
             x = bounds.get("x")
             y = bounds.get("y")
             rect = Rectangle(int(x * scale) if x is not None else f.Left,
@@ -207,6 +207,12 @@ class MiniWindow:
         if self.active:
             self.desk.show()
             return
+        try:   # 큰 창에 떠 있는 창(할 일 카드 등)을 먼저 닫는다. 고친 일정을 버리지 않기로 하면 그대로 큰 창
+            if self.win.evaluate_js("window.prepareMini ? window.prepareMini() : true") is False:
+                self.desk.show()
+                return
+        except Exception:
+            pass
         self.capture_large()
         self.tracking = False
         self._hide_for_switch(False)
@@ -220,7 +226,7 @@ class MiniWindow:
         self.geometry()
         self.save()
 
-    def open_main(self, day=None, event_id=None):
+    def open_main(self, day=None, event_id=None, action=None):
         if day:
             day = date.fromisoformat(day).isoformat()
         switched = False
@@ -237,6 +243,8 @@ class MiniWindow:
         self.desk.show()
         if day:
             args = json.dumps(day) + (", " + json.dumps(str(event_id)) if event_id else "")
+            if action == "add":   # 미니 창에서 새 일정: 그 날짜로 등록 창 (닫으면 미니로)
+                args = json.dumps(day) + ", null, " + json.dumps("add")
             self.win.evaluate_js(f"window.openMiniDay?.({args})")
         if switched:
             self._reveal(False)
@@ -251,23 +259,38 @@ class MiniWindow:
         self.settings["pinned"] = on
         self.save()
 
+    MIN_H_CLOSED, MIN_H_OPEN = 300, 410   # 미니 창 최소 높이 (일정 칸을 접었을 때 / 펼쳤을 때)
+
     def agenda(self, opened, delta=None):
+        """일정 칸 펼침/접힘. 창 크기는 사용자가 정한 그대로 두고, 펼쳤는데 창이 너무 작을 때만 최소 높이까지 늘린다.
+        (delta 는 예전 화면이 보내던 값 — 이제 쓰지 않는다)"""
         opened = bool(opened)
         if not self.active or opened == self.settings["agenda_open"]:
             return self.settings
         self.geometry()
-        self.tracking = False
-        bounds = dict(self.settings)
-        # delta: 화면이 계산한 일정 칸 높이 (없으면 160)
-        step = int(delta) if type(delta) in (int, float) and 60 <= abs(delta) <= 900 else (160 if opened else -160)
-        step = abs(step) if opened else -abs(step)
-        bounds["height"] = max(400 if opened else 292, bounds["height"] + step)
         self.settings["agenda_open"] = opened
-        self.apply_bounds(bounds, True)
-        self.tracking = True
-        self.geometry()
+        if opened and self.settings["height"] < self.MIN_H_OPEN:
+            self.tracking = False
+            bounds = dict(self.settings, height=self.MIN_H_OPEN)
+            self.apply_bounds(bounds, True)
+            self.tracking = True
+            self.geometry()
+        else:
+            self._apply_min_size()
         self.save()
         return self.settings
+
+    def _apply_min_size(self):
+        from .desktop import _invoke
+        def apply():
+            from System.Drawing import Size
+            f = self.win.native
+            scale = float(getattr(f, "_scale", 1))
+            f.MinimumSize = Size(int(280 * scale), int((self.MIN_H_OPEN if self.settings["agenda_open"] else self.MIN_H_CLOSED) * scale))
+        try:
+            _invoke(self.win, apply)
+        except Exception:
+            pass
 
     def frame_action(self, action):
         if not self.active:

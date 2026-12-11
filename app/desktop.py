@@ -154,8 +154,8 @@ class MainApi:
         self._desk.mini.pin(bool(on))
         return self.ready()
 
-    def open_main(self, day=None, event_id=None):
-        self._desk.mini.open_main(day, event_id)
+    def open_main(self, day=None, event_id=None, action=None):
+        self._desk.mini.open_main(day, event_id, action if action in ("add",) else None)
         return True
 
     def mini_agenda(self, opened, delta=None):

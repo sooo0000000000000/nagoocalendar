@@ -60,3 +60,21 @@ body:not(:has(.agenda:not([hidden]))) #days{border-bottom:0}
 #scope-text{margin:0 0 4px;font-weight:600;line-height:1.5}.scope-hint{margin:0 0 10px;font-size:10px;color:var(--muted)}
 .scope-btns{display:flex;gap:4px;justify-content:flex-end}#scope-this,#scope-all{background:var(--soft)}
 .mini-toast{position:fixed;left:10px;right:10px;bottom:8px;z-index:21;padding:7px 10px;border-radius:8px;background:var(--text);color:var(--bg);font-size:11px}
+
+/* 달력 칸: 날짜 + 일정 점이 늘 다 들어가는 높이 (칸을 줄여도 점이 구분선을 넘지 않게) */
+#days{grid-template-rows:repeat(6,minmax(32px,1fr));min-height:198px;padding:3px 0 3px}
+.day{gap:2px;overflow:hidden}.day .num{width:22px;height:22px}
+/* 달 이름 · 오늘 · ‹ › : 같은 높이, 세로 가운데 */
+nav{align-items:center}h1{line-height:28px}
+.nav-tools{align-items:center;gap:2px}
+.nav-tools button{display:inline-flex;align-items:center;justify-content:center;height:28px;min-height:28px;padding:0 8px;line-height:1}
+#today{font-size:11px}
+#prev,#next{width:28px;padding:0}
+.nav-tools svg,.add-ev svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+/* 오늘 일정 제목 옆 (+) */
+.ah-left{display:flex;align-items:center;gap:4px;min-width:0}
+.add-ev{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;min-height:24px;padding:0;border-radius:50%;color:var(--muted)}
+.add-ev:hover{color:var(--accent)}
+/* 스크롤 막대: 큰 창처럼 연한 회색 */
+*{scrollbar-color:color-mix(in oklab,var(--text) 16%,transparent) transparent}
+#prev,#next{color:var(--muted)}#prev svg,#next svg{stroke-width:1.4;opacity:.75}#prev:hover svg,#next:hover svg{opacity:1}

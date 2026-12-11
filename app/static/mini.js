@@ -65,7 +65,7 @@ function whenText(ev) {
 }
 function render() {
   theme(); $(".agenda").hidden=!agendaOpen; $("#split").hidden=!agendaOpen; applySplit(); const list=filtered();
-  $("#month").textContent=`${view.getFullYear()}.${String(view.getMonth()+1).padStart(2,"0")}`;
+  $("#month").textContent=`${view.getFullYear()}. ${view.getMonth()+1}.`;
   const start=addDays(view,-view.getDay()), grid=$("#days"); grid.replaceChildren();
   for(let i=0;i<42;i++) {
     const d=addDays(start,i), key=ymd(d), items=list.filter(e=>occurs(e,key)), hol=holidays.get(key);
@@ -75,7 +75,7 @@ function render() {
     b.setAttribute("aria-pressed",String(key===selected)); if(key===today)b.setAttribute("aria-current","date");
     b.append(node("span","num",d.getDate())); const dots=node("span","dots");
     [...new Set(items.map(colorOf))].slice(0,3).forEach(c=>{const dot=node("i");dot.style.setProperty("--c",c);dots.append(dot);}); b.append(dots);
-    b.onclick=()=>selectDay(key);grid.append(b);
+    b.onclick=()=>selectDay(key);b.ondblclick=()=>{clearTimeout(closeTimer);addEvent(key);};grid.append(b);
   }
   const day=parseDay(selected), hol=holidays.get(selected);
   $("#agenda-title").textContent=(selected===today?"오늘 일정":`${day.getMonth()+1}월 ${day.getDate()}일 일정`)+(hol?` · ${hol.name}`:"");
@@ -194,8 +194,20 @@ channel?.addEventListener("message",({data})=>{
     events=data.events;lastUpdate=Date.now();if(visible)render();
   }else if(data?.type==="changed" && visible){clearTimeout(refreshTimer);refreshTimer=setTimeout(load,700);}
 });
-// 큰 창으로: 일정을 눌렀으면 그 일정의 자세히 보기까지 연다
+// 큰 창으로: 일정을 눌렀으면 그 일정의 자세히 보기까지 연다 (창을 닫으면 다시 미니로)
 async function openMain(day, id) { try { await (id?desktopApi()?.open_main(day,id):desktopApi()?.open_main(day)); } catch { $("#status").textContent="큰 창을 열지 못했어요"; } }
+// 새 일정: 큰 창의 일정 등록 창을 그 날짜로 열고, 닫으면 미니로 돌아온다
+async function addEvent(day) { try { await desktopApi()?.open_main(day||selected,null,"add"); } catch { $("#status").textContent="일정 등록 창을 열지 못했어요"; } }
+$("#add-ev").onclick=()=>addEvent(selected);
+// 키보드: 큰 달력과 같게 ←/→ 이전·다음 달, T 오늘, N 새 일정
+addEventListener("keydown",e=>{
+  if(e.ctrlKey||e.metaKey||e.altKey||!$("#scope").hidden)return;
+  if(e.target.closest?.("input, textarea, select, [contenteditable]"))return;
+  if(e.key==="ArrowLeft"){e.preventDefault();$("#prev").click();}
+  else if(e.key==="ArrowRight"){e.preventDefault();$("#next").click();}
+  else if(e.key==="t"||e.key==="T")$("#today").click();
+  else if(e.key==="n"||e.key==="N"){e.preventDefault();addEvent(selected);}
+});
 function pinned(on) { $("#pin").setAttribute("aria-pressed",String(on));$("#pin").setAttribute("aria-label",on?"항상 위 고정 해제":"항상 위에 고정");$("#pin").title=on?"항상 위 켜짐 · 눌러서 해제":"항상 위 꺼짐 · 눌러서 고정"; }
 async function bridgeReady() {
   if(!desktopApi())return;
@@ -233,25 +245,25 @@ $("#split").onpointerdown=e=>{
   e.preventDefault();
   const el=e.currentTarget; el.setPointerCapture(e.pointerId); el.classList.add("on");
   const dh=$("#days").getBoundingClientRect().height, ah=$(".agenda").getBoundingClientRect().height, sy=e.clientY, total=dh+ah;
+  const minDays=parseFloat(getComputedStyle($("#days")).minHeight)||198;
   let raf=0, y=sy;
-  const apply=()=>{ raf=0; const a=Math.min(total-150,Math.max(90,ah-(y-sy))); share=a/total; applySplit(); };
+  const apply=()=>{ raf=0; const a=Math.min(total-minDays,Math.max(90,ah-(y-sy))); share=a/total; applySplit(); };
   el.onpointermove=ev=>{ y=ev.clientY; if(!raf)raf=requestAnimationFrame(apply); };
   el.onpointerup=el.onpointercancel=()=>{ el.onpointermove=null; el.classList.remove("on"); try{localStorage.setItem("miniAgendaShare",JSON.stringify(share));}catch{} };
 };
 $("#split").ondblclick=()=>{ share=.42; applySplit(); try{localStorage.setItem("miniAgendaShare",JSON.stringify(share));}catch{} };
 
-async function selectDay(day) {
+let closeTimer=0;
+async function selectDay(day, now=false) {
   if(agendaBusy)return;
   const opened=!(agendaOpen && selected===day);
+  // 펼친 날짜를 다시 누르면 접는데, 더블클릭(일정 등록)일 수 있으니 잠깐 기다린다
+  if(!opened && !now){ clearTimeout(closeTimer); closeTimer=setTimeout(()=>selectDay(day,true),260); return; }
   selected=day;
   agendaBusy=true;
   try {
-    if(opened!==agendaOpen) {
-      // 펼칠 때: 달력 크기는 그대로 두고 일정 칸만큼 창을 늘린다. 접을 때: 일정 칸만큼 줄인다
-      const dh=Number($("#days").offsetHeight)||0, ah=Number($(".agenda").offsetHeight)||0, sh=Number($("#split").offsetHeight)||0;
-      const delta=opened?Math.round(Math.min(480,Math.max(120,dh*share/(1-share)))+8):-Math.round(ah+sh);
-      await desktopApi()?.mini_agenda(opened, Number.isFinite(delta)&&delta?delta:null);
-    }
+    // 창 크기는 사용자가 정한 그대로 둔다 (일정 칸은 창 안에서 달력과 나눠 쓴다). 창이 너무 작을 때만 최소한으로 늘린다
+    if(opened!==agendaOpen) await desktopApi()?.mini_agenda(opened);
     agendaOpen=opened;render();
   } finally {agendaBusy=false;}
 }

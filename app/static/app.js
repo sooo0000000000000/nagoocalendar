@@ -1563,6 +1563,7 @@ function requestClose(dlg, dirty) {
   return true;
 }
 function closableDialog(dlg, dirtyFn = () => false) {
+  dlg._dirty = dirtyFn;   // 미니 창으로 바꿀 때도 같은 기준으로 묻는다
   let downOnBackdrop = false;
   dlg.addEventListener("mousedown", (e) => { downOnBackdrop = e.target === dlg; });
   dlg.addEventListener("click", (e) => {
@@ -2242,16 +2243,25 @@ syncFontUi();
 
 // 미니 창에서 선택한 날짜를 큰 달력으로 연결한다.
 // 일정을 눌러 왔으면(id) 그 일정의 자세히 보기(수정 창)까지 연다.
-window.openMiniDay = async (day, id) => {
+// action "add": 그 날짜로 새 일정 등록 창. 미니 창에서 연 등록·상세 창을 닫으면 다시 미니 창으로 돌아간다.
+let backToMini = false;
+window.openMiniDay = async (day, id, action) => {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return;
   document.querySelector('[data-view="cal"]')?.click();
   selected = day; const d = parseYmd(day); view = new Date(d.getFullYear(), d.getMonth(), 1);
   const shown = loadEvents({fresh:false});
+  if (action === "add") { backToMini = true; openAdd(day); return; }
   if (!id) { await shown; return; }
   let ev = events.find((x) => x.id === id);
   if (!ev) { await shown; ev = events.find((x) => x.id === id); }
-  if (ev) openEdit(ev); else toast("일정을 찾지 못했어요. 달력에서 다시 골라 주세요");
+  if (ev) { backToMini = true; openEdit(ev); } else toast("일정을 찾지 못했어요. 달력에서 다시 골라 주세요");
 };
+// 일정 창 · 할 일 카드 창이 닫히면 (저장·취소 모두) 미니로. 'close' 는 거품이 안 올라와서 잡기 단계에서 듣는다
+document.addEventListener("close", (e) => {
+  if (!backToMini || !["dlg", "kb-dlg"].includes(e.target?.id)) return;
+  backToMini = false;
+  setTimeout(() => { if (!document.querySelector("#dlg[open], #kb-dlg[open]")) window.pywebview?.api?.open_mini?.(); }, 150);
+}, true);
 // 미니 창(같은 창 안의 iframe)이 큰 창과 똑같이 그리고 체크하도록 쓰는 함수들
 window.calApi = { colorOf, sortDay, mergeDups, visible, whenText, toggleDone, seriesPrefix };
 function enableMiniButton() {
@@ -2279,6 +2289,16 @@ document.querySelectorAll(".side-group, .sub-group").forEach((g) => {
   if (saved !== null) g.open = saved === "1";
   g.addEventListener("toggle", () => localStorage.setItem(key, g.open ? "1" : "0"));
 });
+// 미니 창으로 바꾸기 전: 큰 창에 떠 있는 창(할 일 카드 · 일정 등)을 닫는다. 떠 있으면 미니 창이 눌리지 않는다 (모달 창).
+// 할 일 카드는 닫으면 저장된다. 고친 일정이 있으면 버릴지 묻고, '취소'면 큰 창 그대로 (false).
+window.prepareMini = () => {
+  backToMini = false;
+  for (const d of [...document.querySelectorAll("dialog[open]")].reverse()) {
+    if (d._dirty?.() && !confirm("고친 내용을 저장하지 않고 미니 창으로 바꿀까요?")) return false;
+    d.close();
+  }
+  return true;
+};
 window.playEnter = (mode) => {
   if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
   const t = mode === "mini" ? document.getElementById("mini-frame") : document.querySelector(".app");
