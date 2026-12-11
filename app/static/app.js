@@ -267,24 +267,26 @@ function showRange(range) {
   indexByDay();
   render();
 }
-async function fetchRange(range, { fresh = false, show = false, seq = 0 } = {}) {
+async function fetchRange(range, { fresh = false, show = false, seq = 0, onPart = null } = {}) {
   const c = monthCache.get(range) || {};
   monthCache.set(range, c);
   const stillShowing = () => show && seq === loadSeq;
+  const part = (p) => p.then((v) => { try { onPart?.(); } catch {} return v; });   // 미니 창: 한 출처씩 도착하는 대로 그린다
   const jobs = [
-    api(`/api/events?${range}&sources=naver`).then((r) => { c.naver = r.events; if (stillShowing()) showRange(range); }),
-    api(`/api/events?${range}&sources=google${fresh ? "&fresh=1" : ""}`).then((r) => {
-      c.google = r.events;
+    part(api(`/api/events?${range}&sources=naver`).then((r) => { c.naver = r.events; if (stillShowing()) showRange(range); })),
+    part(api(`/api/events?${range}&sources=google${fresh ? "&fresh=1" : ""}`).then((r) => {
+      c.google = r.events; c.errors = r.errors;
       if (stillShowing()) { showRange(range); if (r.errors.length) toast(r.errors.join(" / ")); }
-    }),
-    api(`/api/events?${range}&sources=kanban`).then((r) => { c.kanban = r.events; if (stillShowing()) showRange(range); }),
-    c.holidays ? Promise.resolve() : api(`/api/holidays?${range}`).then((r) => { c.holidays = r.days; if (stillShowing()) showRange(range); }),
+    })),
+    part(api(`/api/events?${range}&sources=kanban`).then((r) => { c.kanban = r.events; if (stillShowing()) showRange(range); })),
+    c.holidays ? Promise.resolve() : part(api(`/api/holidays?${range}`).then((r) => { c.holidays = r.days; if (stillShowing()) showRange(range); })),
   ];
   const res = await Promise.allSettled(jobs);
   if (res.every(x => x.status === "fulfilled")) miniChannel?.postMessage({type:"snapshot", range, events:[...(c.naver || []), ...(c.google || []), ...(c.kanban || [])]});
   const fail = res.find((x) => x.status === "rejected");
   if (fail && stillShowing()) toast("일정을 불러오지 못했습니다: " + fail.reason.message);
   if (monthCache.size > 12) monthCache.delete(monthCache.keys().next().value);
+  return res;
 }
 function rangeOf(firstOfMonth) {
   const s = addDays(firstOfMonth, -firstOfMonth.getDay());
@@ -2263,7 +2265,21 @@ document.addEventListener("close", (e) => {
   setTimeout(() => { if (!document.querySelector("#dlg[open], #kb-dlg[open]")) window.pywebview?.api?.open_mini?.(); }, 150);
 }, true);
 // 미니 창(같은 창 안의 iframe)이 큰 창과 똑같이 그리고 체크하도록 쓰는 함수들
-window.calApi = { colorOf, sortDay, mergeDups, visible, whenText, toggleDone, seriesPrefix };
+// 미니 창도 큰 창의 달별 저장본(monthCache)을 같이 쓴다 → 받아 둔 달은 바로, 새 달은 출처별로 나눠 빠르게, 앞뒤 달은 미리
+const monthData = (range) => {
+  const c = monthCache.get(range);
+  if (!c) return null;
+  return { events: [...(c.naver || []), ...(c.google || []), ...(c.kanban || [])], holidays: c.holidays || [], errors: c.errors || [],
+    complete: !!(c.naver && c.google && c.kanban) };
+};
+async function fetchMonth(range, { fresh = false, onPart = null } = {}) {
+  const res = await fetchRange(range, { fresh, onPart: onPart && (() => onPart(monthData(range))) });
+  const d = monthData(range) || { events: [], holidays: [], errors: [] };
+  d.failed = res.filter((x) => x.status === "rejected").map((x) => x.reason?.message || "연결 오류");
+  return d;
+}
+function prefetchMonth(range) { if (!monthCache.has(range)) fetchRange(range).catch(() => {}); }
+window.calApi = { colorOf, sortDay, mergeDups, visible, whenText, toggleDone, seriesPrefix, monthData, fetchMonth, prefetchMonth };
 function enableMiniButton() {
   if (!window.pywebview?.api?.open_mini) return;
   const button = document.getElementById("open-mini");

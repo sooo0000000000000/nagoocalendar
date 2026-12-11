@@ -78,3 +78,15 @@ nav{align-items:center}h1{line-height:28px}
 /* 스크롤 막대: 큰 창처럼 연한 회색 */
 *{scrollbar-color:color-mix(in oklab,var(--text) 16%,transparent) transparent}
 #prev,#next{color:var(--muted)}#prev svg,#next svg{stroke-width:1.4;opacity:.75}#prev:hover svg,#next:hover svg{opacity:1}
+.event-time{margin-right:5px;font-weight:600;font-variant-numeric:tabular-nums;color:var(--text)}.event.done .event-time{color:var(--muted)}
+
+/* 글꼴: 큰 창과 같은 글꼴 (설정 → 글꼴) */
+body,button{font-family:var(--font-ui,Pretendard),Pretendard,"맑은 고딕",system-ui,sans-serif}
+/* 일정 제목줄: 제목 · (+) · 개수를 같은 24px 줄의 세로 가운데에 */
+.agenda-heading{height:24px;margin-bottom:6px}
+.ah-left{height:24px;gap:2px}
+#agenda-title{line-height:24px;display:flex;align-items:center}
+#count{line-height:24px}
+.add-ev{width:24px;height:24px;margin:0;color:var(--muted);opacity:.8}
+.add-ev svg{display:block;width:16px;height:16px;stroke-width:1.15}
+.add-ev:hover{opacity:1;color:var(--accent);background:none}

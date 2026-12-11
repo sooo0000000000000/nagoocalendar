@@ -47,6 +47,15 @@ function theme() {
     for(const [target,source] of Object.entries({"--bg":"--page","--text":"--text","--muted":"--muted","--line":"--line","--accent":"--accent","--soft":"--raised"}))
       root.style.setProperty(target,parentStyle.getPropertyValue(source));
     root.style.colorScheme=parentStyle.colorScheme;
+    // 설정에서 고른 글꼴도 큰 창과 같게 (직접 넣은 글꼴의 @font-face 까지)
+    const font=parentStyle.getPropertyValue("--font-ui");
+    if(font) root.style.setProperty("--font-ui",font); else root.style.removeProperty?.("--font-ui");
+    const src=window.parent.document.getElementById?.("user-font");
+    if(document.getElementById){
+      let st=document.getElementById("user-font");
+      if(!st&&src){ st=document.createElement("style"); st.id="user-font"; document.head.append(st); }
+      if(st&&st.textContent!==(src?.textContent||"")) st.textContent=src?.textContent||"";
+    }
   }
 }
 if(window.parent && window.parent!==window) {
@@ -94,6 +103,8 @@ function eventRow(ev, sub=false) {
   else row.append(ev.dup?doneBox(ev,ev.dup):doneBox(ev,[ev]));
   const main=node("button","event-main"); main.type="button";
   const title=node("span","event-title");
+  // 큰 달력처럼 '07:30 택배함': 시작 시각을 제목 앞에 (종일 일정은 제목만)
+  if(!ev.allDay){ const s=new Date(ev.start); title.append(node("span","event-time",`${String(s.getHours()).padStart(2,"0")}:${String(s.getMinutes()).padStart(2,"0")}`)); }
   if(ev.dup){ const n=node("span","dup-n",String(ev.dup.length)); n.setAttribute("aria-hidden","true"); title.append(n); }
   title.append(ev.title);
   const cal=sub?(ev.source==="naver"?"네이버":"구글")+" · "+ev.calendarName:(ev.dup?ev.dup.map(x=>x.calendarName).join(" + "):ev.calendarName||"");
@@ -168,8 +179,25 @@ function syncWarning(message="") {
   button.setAttribute("aria-label",button.title || "동기화 정상");
   $("#status").textContent=message;
 }
+// 큰 창과 같은 달별 저장본을 쓴다: 받아 둔 달은 즉시 그리고, 출처별로 도착하는 대로 갱신, 앞뒤 달은 미리 받아 둔다
+async function loadShared(fresh) {
+  const cal=calApi(), wanted=range(), current=++seq;
+  const show=d=>{ if(!d||current!==seq||wanted!==range())return; events=d.events; holidays=new Map((d.holidays||[]).map(h=>[h.date,h])); if(d.events.length||d.complete)lastUpdate=Date.now(); render(); };
+  show(cal.monthData(wanted));
+  $("#sync-warning").disabled=true;
+  try {
+    const d=await cal.fetchMonth(wanted,{fresh,onPart:show});
+    if(current!==seq||wanted!==range())return;
+    lastUpdate=Date.now(); show(d);
+    const errs=[...(d.errors||[]),...(d.failed||[])];
+    syncWarning(errs.length?(d.failed?.length&&!d.events.length?"일정을 불러오지 못했어요":errs.join(" · ")):"");
+  } catch { if(current===seq)syncWarning(lastUpdate?"동기화 실패 · 마지막 일정을 표시 중":"일정을 불러오지 못했어요"); }
+  finally { if(current===seq)$("#sync-warning").disabled=false; }
+  for(const dm of [1,-1]){ const v=new Date(view.getFullYear(),view.getMonth()+dm,1), s=addDays(v,-v.getDay()); cal.prefetchMonth(`start=${ymd(s)}&end=${ymd(addDays(s,42))}`); }
+}
 async function load(fresh=false) {
   if(!visible)return;
+  if(calApi()?.fetchMonth) return loadShared(fresh);
   const wanted=range();if(pending.has(wanted))return;
   pending.add(wanted);const current=++seq;$("#sync-warning").disabled=true;
   if(holidaysRange!==wanted)loadHolidays(wanted);
@@ -186,7 +214,7 @@ async function loadHolidays(wanted) {
   holidaysRange=wanted;
   try { const r=await api(`/api/holidays?${wanted}`); if(wanted!==range())return; holidays=new Map((r.days||[]).map(h=>[h.date,h])); if(visible)render(); } catch { holidaysRange=null; }
 }
-function requestData() { clearTimeout(requestTimer);channel?.postMessage({type:"request",range:range()});requestTimer=setTimeout(load,300); }
+function requestData() { clearTimeout(requestTimer); if(calApi()?.fetchMonth){ load(); return; } channel?.postMessage({type:"request",range:range()});requestTimer=setTimeout(load,300); }
 channel?.addEventListener("message",({data})=>{
   if(data?.type==="snapshot" && data.range===range()) {
     // 캐시 화면은 빨리 표시하되 실제 동기화 결과 확인은 계속한다.
