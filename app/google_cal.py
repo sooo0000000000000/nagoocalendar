@@ -304,27 +304,74 @@ class Google:
                 self._cache.pop(next(iter(self._cache)))
         return [self._ev_json(c, ev, done) for c, ev in raw if calendar_ids is None or c["id"] in calendar_ids]
 
+    @staticmethod
+    def _matches(j, q: str, fields: set[str]) -> bool:
+        if not q:
+            return True
+        hay = {"title": j["title"], "memo": j["memo"], "location": j["location"]}
+        return any(q.lower() in hay[f].lower() for f in fields if f in hay)
+
+    @staticmethod
+    def _when(s: str) -> datetime:
+        if len(s) == 10:   # 종일 일정: 'YYYY-MM-DD'
+            return datetime.combine(date.fromisoformat(s), datetime.min.time(), KST)
+        return datetime.fromisoformat(s.replace("Z", "+00:00"))
+
+    def search_local(self, q: str, fields: set[str], start: datetime, end: datetime, calendar_ids: set[str] | None,
+                     limit: int = 300):
+        """받아 둔 것에서만 찾는다 (인터넷을 쓰지 않아 바로 온다): 구독 캘린더 + 달력을 넘기며 저장한 구글 일정.
+        저장본은 열어 본 달만 있어서 빠진 일정이 있을 수 있다 → 화면은 search() 결과로 다시 채운다."""
+        done = {r["key"] for r in self.store.q("SELECT key FROM google_done")}
+        out = self.feeds.search(q, fields, start, end, calendar_ids, done, limit)
+        if self._creds is None:
+            return out
+        seen = set()
+        # 같은 일정이 여러 저장본에 있으면 가장 최근에 받은 것을 쓴다
+        for row in self.store.q("SELECT key, data FROM google_cache WHERE key NOT LIKE '\\_\\_%' ESCAPE '\\' ORDER BY ts DESC"):
+            try:
+                items = json.loads(row["data"])
+            except Exception:
+                continue
+            for item in items:
+                try:
+                    c, ev = item
+                    if calendar_ids is not None and c["id"] not in calendar_ids:
+                        continue
+                    j = self._ev_json(c, ev, done)
+                    if j["id"] in seen:
+                        continue
+                    seen.add(j["id"])
+                    if not self._matches(j, q, fields):
+                        continue
+                    if self._when(j["end"]) <= start or self._when(j["start"]) >= end:
+                        continue
+                except Exception:
+                    continue
+                out.append(j)
+                if len(out) >= limit:
+                    return out
+        return out
+
     def search(self, q: str, fields: set[str], start: datetime, end: datetime, calendar_ids: set[str] | None,
                limit: int = 300):
         done = {r["key"] for r in self.store.q("SELECT key FROM google_done")}
         out = self.feeds.search(q, fields, start, end, calendar_ids, done, limit)
         if self._creds is None:
             return out
-        for c in self._api_calendars():
-            if calendar_ids is not None and c["id"] not in calendar_ids:
-                continue
-            kw = {"timeMin": start.isoformat(), "timeMax": end.isoformat()}
-            if q:
-                kw["q"] = q
-            for ev in self._list(c, **kw):
-                j = self._ev_json(c, ev, done)
-                if q:
-                    hay = {"title": j["title"], "memo": j["memo"], "location": j["location"]}
-                    if not any(q.lower() in hay[f].lower() for f in fields if f in hay):
-                        continue
-                out.append(j)
-                if len(out) >= limit:
-                    return out
+        cals = [c for c in self._api_calendars() if calendar_ids is None or c["id"] in calendar_ids]
+        kw = {"timeMin": start.isoformat(), "timeMax": end.isoformat()}
+        if q:
+            kw["q"] = q
+
+        def one(c):   # 캘린더마다 따로, 한꺼번에 묻는다
+            return [self._ev_json(c, ev, done) for ev in self._list(c, **kw)]
+        with ThreadPoolExecutor(max_workers=6) as ex:
+            for part in ex.map(one, cals):
+                for j in part:
+                    if self._matches(j, q, fields):
+                        out.append(j)
+                        if len(out) >= limit:
+                            return out
         return out
 
     def set_done(self, key: str, done: bool, scope: str | None = None):

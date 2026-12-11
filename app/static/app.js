@@ -1855,24 +1855,43 @@ sf.onsubmit = async (e) => {
   const params = new URLSearchParams({ q, fields: fields.join(","), cals: cals.join(",") });
   if (sf.from.value) params.set("start", sf.from.value);
   if (sf.to.value) params.set("end", sf.to.value);
+  const my = ++searchSeq;
   $("#search-meta").textContent = "찾는 중";
   $("#results").innerHTML = "";
+  // 받아 둔 기록에서 찾은 것을 먼저 보여 주고, 구글에 물어본 결과가 오면 그것으로 다시 채운다
+  const full = api(`/api/search?${params}`);
+  let shown = null;
   try {
-    const r = await api(`/api/search?${params}`);
-    const list = r.events;
-    $("#search-meta").textContent = `${list.length}건` + (list.length >= 400 ? " (최근 400건까지)" : "") + (r.errors.length ? ` · ${r.errors.join(" / ")}` : "");
-    for (const ev of list) {
-      const li = agendaItem(ev, { showDate: true });
-      li.querySelector(".item").onclick = () => {
-        const d = ev.allDay ? parseYmd(ev.start) : new Date(ev.start);
-        view = new Date(d.getFullYear(), d.getMonth(), 1); selected = ymd(d);
-        $("#search-dlg").close();
-        loadEvents().then(() => openEdit(ev));
-      };
-      $("#results").append(li);
-    }
-  } catch (err) { $("#search-meta").textContent = "검색 실패: " + err.message; }
+    const r = await api(`/api/search?${params}&local=1`);
+    if (my !== searchSeq) return;
+    if (!shown) { shown = r; showResults(r, true); }
+  } catch { /* 받아 둔 기록에서 못 찾아도 구글 결과를 기다린다 */ }
+  try {
+    const r = await full;
+    if (my !== searchSeq) return;
+    shown = r; showResults(r, false);
+  } catch (err) {
+    if (my !== searchSeq) return;
+    $("#search-meta").textContent = shown ? `${shown.events.length}건 (받아 둔 기록에서만) · 구글 검색 실패: ${err.message}` : "검색 실패: " + err.message;
+  }
 };
+let searchSeq = 0;
+function showResults(r, more) {
+  const list = r.events;
+  $("#search-meta").textContent = `${list.length}건` + (list.length >= 400 ? " (최근 400건까지)" : "")
+    + (more ? " · 구글에서 더 찾는 중…" : "") + (r.errors.length ? ` · ${r.errors.join(" / ")}` : "");
+  $("#results").innerHTML = "";
+  for (const ev of list) {
+    const li = agendaItem(ev, { showDate: true });
+    li.querySelector(".item").onclick = () => {
+      const d = ev.allDay ? parseYmd(ev.start) : new Date(ev.start);
+      view = new Date(d.getFullYear(), d.getMonth(), 1); selected = ymd(d);
+      $("#search-dlg").close();
+      loadEvents().then(() => openEdit(ev));
+    };
+    $("#results").append(li);
+  }
+}
 
 // ---------- 알림: 일정마다 정해 둔 알림 시각에, 브라우저 팝업 창으로 ----------
 // 팝업 창(alarm.html)과는 localStorage 로 주고받는다: alarmQueue(띄울 알림), snoozes(10분 뒤 다시)

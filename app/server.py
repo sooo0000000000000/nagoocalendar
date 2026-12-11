@@ -651,7 +651,8 @@ def move_event(source, rest, tsrc, tcal, req: "EventReq"):
 
 @app.get("/api/search")
 def search(q: str = "", fields: str = "title,memo,location", start: str | None = None, end: str | None = None,
-           cals: str | None = None):
+           cals: str | None = None, local: bool = False):
+    """local=1: 이 PC 에 받아 둔 것에서만 찾는다(바로 온다). 화면은 이것을 먼저 보여 주고 local 없이 다시 불러 채운다."""
     f = set(fields.split(",")) if fields else set()
     s = parse_day(start) if start else None
     e = parse_day(end) + timedelta(days=1) if end else None
@@ -663,7 +664,8 @@ def search(q: str = "", fields: str = "title,memo,location", start: str | None =
         out += naver.search(q.strip(), f, s, e, nav)
     try:
         now = datetime.now(KST)
-        out += google.search(q.strip(), f, s or now - timedelta(days=730), e or now + timedelta(days=730), goo)
+        find = google.search_local if local else google.search
+        out += find(q.strip(), f, s or now - timedelta(days=730), e or now + timedelta(days=730), goo)
     except Exception as ex:
         errors.append(f"구글: {type(ex).__name__}: {ex}")
     out.sort(key=lambda x: x["start"], reverse=True)

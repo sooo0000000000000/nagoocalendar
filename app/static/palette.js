@@ -32,7 +32,7 @@
     const s = q.value.trim();
     if (!s) { list.append(el("p", "pal-empty", "일정 제목·메모·장소와 할 일 메모(제목·내용·속성)를 함께 찾아요")); return; }
     const sec = (title, n, loading) => {
-      const h = el("div", "pal-sec"); h.append(el("span", null, title), el("span", "n", loading ? "찾는 중…" : `${n}건`)); list.append(h);
+      const h = el("div", "pal-sec"); h.append(el("span", null, title), el("span", "n", loading ? (n ? `${n}건 · 더 찾는 중…` : "찾는 중…") : `${n}건`)); list.append(h);
     };
     const keys = [];
     const row = (main, sub, meta, fn, kind, key) => {
@@ -82,7 +82,11 @@
     busy = { cards: true, events: true }; draw();
     api(`/api/kanban/search?q=${encodeURIComponent(s)}`).then((r) => { if (my === seq) cards = r.results; })
       .catch(() => {}).finally(() => { if (my === seq) { busy.cards = false; draw(); } });
-    api(`/api/search?${new URLSearchParams({ q: s, fields: "title,memo,location" })}`).then((r) => { if (my === seq) events = r.events; })
+    // 일정: 받아 둔 기록에서 찾은 것을 먼저 보여 주고, 구글에 물어본 결과가 오면 그것으로 바꾼다
+    const ep = new URLSearchParams({ q: s, fields: "title,memo,location" });
+    let gotFull = false;
+    api(`/api/search?${ep}&local=1`).then((r) => { if (my === seq && !gotFull) { events = r.events; draw(); } }).catch(() => {});
+    api(`/api/search?${ep}`).then((r) => { if (my === seq) { gotFull = true; events = r.events; } })
       .catch(() => {}).finally(() => { if (my === seq) { busy.events = false; draw(); } });
   }
   q.oninput = () => { clearTimeout(timer); timer = setTimeout(search, 220); };
