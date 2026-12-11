@@ -162,6 +162,8 @@ dialog.wide { width: min(720px, calc(100vw - 32px)); }
 .cal-chips { align-items: flex-start; }
 .cal-chips .label { padding-top: 8px; }
 #search-cals { flex: 1; display: flex; flex-wrap: wrap; gap: 6px; }
+.cal-all { flex: none; display: flex; gap: 2px; }
+.cal-all .text-btn { font-size: 13px; }
 .chip-check {
   display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 12px; border-radius: 16px; cursor: pointer;
   font-size: 13px; color: var(--muted); box-shadow: inset 0 0 0 1px var(--line); user-select: none;

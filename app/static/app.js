@@ -2,7 +2,7 @@ const API_VERSION = 28;   // server.py 의 API_VERSION 과 같아야 한다
 const $ = (s) => document.querySelector(s);
 // 환경설정 키: 바뀌면 서버(data/settings.json)에도 저장해서 다른 PC 에서 이어 쓴다
 const SETTING_KEYS = ["hiddenCals", "calColors", "catSettings", "themeMode", "accent", "paper", "hideDone", "doneLast",
-  "notifyNaver", "notifyGoogle", "fullWeeks", "allWeeksOpen", "eventTemplates", "searchCals", "lastCal", "spanMulti", "defaultCal", "dayWidth", "kanban", "kanbanBoards", "kanbanBoard", "appView", "fontPreset", "fontCss", "fontName", "userFonts", "aiTitle", "aiPersonProp", "kbTocOpen", "kbTocW", "mergeDup", "dupColor", "dupTime"];
+  "notifyNaver", "notifyGoogle", "fullWeeks", "allWeeksOpen", "eventTemplates", "searchCals", "searchCalsOff", "lastCal", "spanMulti", "defaultCal", "dayWidth", "kanban", "kanbanBoards", "kanbanBoard", "appView", "fontPreset", "fontCss", "fontName", "userFonts", "aiTitle", "aiPersonProp", "kbTocOpen", "kbTocW", "mergeDup", "dupColor", "dupTime"];
 let saveTimer = null;
 function saveSettingsNow() {
   clearTimeout(saveTimer); saveTimer = null;
@@ -353,12 +353,13 @@ function colorRow(key, defColor, name, extra, onColor) {
   return li;
 }
 
+const SOURCE_NAME = { naver: "네이버", google: "구글", kanban: "할 일" };
 async function loadCalendars() {
   try { calendars = await api("/api/calendars"); } catch { calendars = []; }
   const dsel = $("#default-cal"); dsel.innerHTML = "";
   dsel.append(new Option("마지막에 쓴 캘린더", ""));
   for (const c of calendars.filter((c) => c.writable)) {
-    dsel.append(new Option(`${c.source === "naver" ? "네이버" : "구글"} · ${c.name}`, c.source + "\u0000" + c.id));
+    dsel.append(new Option(`${SOURCE_NAME[c.source] || c.source} · ${c.name}`, c.source + "\u0000" + c.id));
   }
   dsel.value = store.get("defaultCal", "") || "";
   dsel.onchange = () => store.set("defaultCal", dsel.value || null);
@@ -1829,12 +1830,13 @@ af.onsubmit = async (e) => {
 const sf = $("#search-form");
 function buildSearchCals() {
   const box = $("#search-cals"); box.innerHTML = "";
-  const chosen = new Set(store.get("searchCals", calendars.map((c) => c.source + "|" + c.id)));
+  // 뺀 캘린더만 기억한다: 처음이거나 새로 생긴 캘린더는 고른 채로
+  const off = new Set(store.get("searchCalsOff", []));
   for (const c of calendars) {
     const key = c.source + "|" + c.id;
     const l = el("label", "chip-check"); l.style.setProperty("--c", calColors[key] || c.color);
-    const cb = document.createElement("input"); cb.type = "checkbox"; cb.name = "cal"; cb.value = key; cb.checked = chosen.has(key);
-    l.append(cb, `${c.source === "naver" ? "네이버" : "구글"} ${c.name}`);
+    const cb = document.createElement("input"); cb.type = "checkbox"; cb.name = "cal"; cb.value = key; cb.checked = !off.has(key);
+    l.append(cb, `${SOURCE_NAME[c.source] || c.source} ${c.name}`);
     box.append(l);
   }
 }
@@ -1844,11 +1846,15 @@ $("#open-search").onclick = () => {
   sf.q.focus(); sf.q.select();
 };
 $("#search-x").onclick = () => $("#search-dlg").close();
+const checkAllCals = (on) => sf.querySelectorAll("input[name=cal]").forEach((cb) => { cb.checked = on; });
+$("#search-cals-all").onclick = () => checkAllCals(true);
+$("#search-cals-none").onclick = () => checkAllCals(false);
 sf.onsubmit = async (e) => {
   e.preventDefault();
   const fields = [...sf.querySelectorAll("input[name=f]:checked")].map((x) => x.value);
   const cals = [...sf.querySelectorAll("input[name=cal]:checked")].map((x) => x.value);
-  store.set("searchCals", cals);
+  if (!cals.length) { $("#search-meta").textContent = "캘린더를 하나 이상 고르세요"; return; }
+  store.set("searchCalsOff", [...sf.querySelectorAll("input[name=cal]:not(:checked)")].map((x) => x.value));
   const q = sf.q.value.trim();
   if (!q && !sf.from.value && !sf.to.value) { $("#search-meta").textContent = "검색어나 기간을 넣어 주세요"; return; }
   if (q && !fields.length) { $("#search-meta").textContent = "찾을 곳을 하나 이상 고르세요"; return; }

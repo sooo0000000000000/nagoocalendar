@@ -659,7 +659,21 @@ def search(q: str = "", fields: str = "title,memo,location", start: str | None =
     keys = set(k for k in cals.split(",") if k) if cals is not None else None
     nav = {k.split("|", 1)[1] for k in keys if k.startswith("naver|")} if keys is not None else None
     goo = {k.split("|", 1)[1] for k in keys if k.startswith("google|")} if keys is not None else None
+    # 할 일 카드(날짜 속성)는 캘린더를 골라 찾을 때만: 통합 검색(Ctrl+K)은 메모를 따로 찾는다
+    kb = {k.split("|", 1)[1] for k in keys if k.startswith("kanban|")} if keys is not None else set()
     out, errors = [], []
+    if kb:
+        try:
+            now = datetime.now(KST)
+            ql = q.strip().lower()
+            for j in boards.dated(s or now - timedelta(days=730), e or now + timedelta(days=730)):
+                if j["calendarId"] not in kb:
+                    continue
+                if ql and not any(ql in j[x].lower() for x in f if x in ("title", "memo", "location")):
+                    continue
+                out.append(j)
+        except Exception as ex:
+            errors.append(f"할 일 카드: {type(ex).__name__}: {ex}")
     if naver:
         out += naver.search(q.strip(), f, s, e, nav)
     try:
