@@ -95,7 +95,7 @@ async def local_only(request, call_next):
     # 일정을 고치거나(시각 · 완료 · 지우기) 알림 설정을 바꾸면 알림 시각 목록을 곧바로 다시 만든다 (예전 시각에 울리지 않게)
     if request.method not in ("GET", "HEAD", "OPTIONS") and request.url.path.startswith(("/api/events", "/api/settings", "/api/done", "/api/naver/sync", "/api/ai/event")):
         alarms.poke()
-    if request.url.path.endswith(".html"):   # 알림 창 같은 화면은 늘 새로 (예전 판을 기억해 쓰지 않게)
+    if request.url.path.endswith((".html", ".js", ".css")):   # 화면 · 스크립트는 늘 새 판인지 확인 (업데이트 뒤 예전 판을 기억해 쓰지 않게)
         resp.headers["Cache-Control"] = "no-cache"
     resp.headers.setdefault("X-Content-Type-Options", "nosniff")
     resp.headers.setdefault("X-Frame-Options", "SAMEORIGIN" if request.url.path == "/mini" else "DENY")
