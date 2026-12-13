@@ -328,3 +328,9 @@ form { padding: 20px 24px 24px; display: flex; flex-direction: column; gap: 16px
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition-duration: 0ms !important; animation: none !important; }
 }
+
+#naver-preview h2 { margin: 0; font-size: 18px; }
+#naver-changes { max-height: 50vh; overflow: auto; }
+#naver-changes label { display: flex; align-items: center; gap: 10px; padding: 7px 0; cursor: pointer; }
+#naver-changes i { flex: none; width: 16px; height: 16px; border-radius: 4px; }
+#naver-changes span { overflow-wrap: anywhere; }
