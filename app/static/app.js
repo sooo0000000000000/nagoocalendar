@@ -57,17 +57,6 @@ const NAVER_PALETTE = [
   "#5e6068", "#777d85", "#a8aeb2", "#d9dbdb", "#efefef"];
 const catColor = (n) => catSettings[n]?.color || NAVER_PALETTE[Number(n) - 1] || "#9aa0a6";
 const catName = (n) => catSettings[n]?.name || "이름 없는 범주";
-// 네이버 캘린더에 정해 둔 범주 이름 (처음 한 번만 채운다. 이후엔 사이드바에서 바꾼 값을 쓴다)
-if (!store.get("catSeedV1", false)) {
-  const names = { 7: "범주7", 12: "범주5", 16: "마감(구)", 17: "마감", 19: "범주6", 21: "참석(구)", 22: "참석",
-    24: "범주9", 29: "범주10", 31: "범주4", 34: "타업무" };
-  for (const [n, name] of Object.entries(names)) {
-    const cur = catSettings[n] || {};
-    catSettings[n] = { name: cur.name || name, added: true };   // 색은 네이버 팔레트를 그대로 쓴다
-  }
-  for (const v of Object.values(catSettings)) delete v.color;
-  store.set("catSettings", catSettings); store.set("catSeedV1", true);
-}
 // 글씨색: 설정한 색을 그대로 쓴다. 밝은 배경에서 너무 연한 색(범주6, 타업무 등)과
 // 어두운 배경에서 너무 어두운 색만 읽히도록 보정한다 (라이트: 잉크와 섞기 / 다크: 밝은 글씨와 섞기)
 function luminance(hex) {

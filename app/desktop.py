@@ -134,6 +134,13 @@ class MainApi:
         _invoke(win, lambda: setattr(win.native.webview, "ZoomFactor", f))
         return True
 
+    def read_naver_categories(self):
+        from .naver_import import read_categories
+        win = self._desk.win
+        result = []
+        _invoke(win, lambda: result.append(read_categories(win.native)))
+        return result[0]
+
     def ready(self):
         return {**self._desk.mini.settings, "visible": self._desk.mini.active and not self._desk.hidden}
 
