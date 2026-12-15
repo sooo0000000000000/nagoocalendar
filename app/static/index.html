@@ -328,6 +328,7 @@
     <label class="field side-field" id="dup-color-field"><span>합친 일정의 제목 색</span><select id="dup-color"><option value="naver">네이버 캘린더 색</option><option value="google">구글 캘린더 색</option></select></label>
     <label class="field side-field" id="dup-time-field"><span>합친 일정의 시간</span><select id="dup-time"><option value="naver">네이버 캘린더 시간</option><option value="google">구글 캘린더 시간</option></select></label>
     <label class="field side-field"><span>새 일정 기본 캘린더</span><select id="default-cal"></select></label>
+    <label class="row-toggle"><span>새 일정에 정시 알림 넣기</span><input type="checkbox" class="switch" id="default-alarm" checked></label>
     </section>
     <section>
     <h3>알림</h3>
@@ -712,7 +713,7 @@
 body.mini-mode{padding:0!important;min-width:0!important;overflow:hidden!important}
 body.mini-mode > :not(#mini-frame){display:none!important}
 </style>
-<script src="/static/app.js?v=20"></script>
+<script src="/static/app.js?v=21"></script>
 <script src="https://cdn.jsdelivr.net/npm/easymde@2.18.0/dist/easymde.min.js"></script>
 <script src="/static/livemd.js?v=19"></script>
 <script src="/static/kanban.js?v=26"></script>

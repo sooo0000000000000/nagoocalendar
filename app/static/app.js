@@ -2,7 +2,7 @@ const API_VERSION = 28;   // server.py 의 API_VERSION 과 같아야 한다
 const $ = (s) => document.querySelector(s);
 // 환경설정 키: 바뀌면 서버(data/settings.json)에도 저장해서 다른 PC 에서 이어 쓴다
 const SETTING_KEYS = ["hiddenCals", "calColors", "catSettings", "themeMode", "accent", "paper", "hideDone", "doneLast",
-  "notifyNaver", "notifyGoogle", "fullWeeks", "allWeeksOpen", "eventTemplates", "searchCals", "searchCalsOff", "lastCal", "spanMulti", "defaultCal", "dayWidth", "kanban", "kanbanBoards", "kanbanBoard", "appView", "fontPreset", "fontCss", "fontName", "userFonts", "aiTitle", "aiPersonProp", "kbTocOpen", "kbTocW", "mergeDup", "dupColor", "dupTime"];
+  "notifyNaver", "notifyGoogle", "fullWeeks", "allWeeksOpen", "eventTemplates", "searchCals", "searchCalsOff", "lastCal", "spanMulti", "defaultCal", "dayWidth", "kanban", "kanbanBoards", "kanbanBoard", "appView", "fontPreset", "fontCss", "fontName", "userFonts", "aiTitle", "aiPersonProp", "kbTocOpen", "kbTocW", "mergeDup", "dupColor", "dupTime", "defaultAlarm"];
 let saveTimer = null;
 function saveSettingsNow() {
   clearTimeout(saveTimer); saveTimer = null;
@@ -1332,7 +1332,7 @@ function openAdd(day) {
   $("#dlg-kicker").textContent = "새 일정";
   $("#dlg-note").hidden = true;
   $("#open-origin").hidden = true;
-  alarmRows = [{ min: 0 }]; renderAlarms();
+  alarmRows = store.get("defaultAlarm", true) ? [{ min: 0 }] : []; renderAlarms();   // 설정 '새 일정에 정시 알림 넣기'
   resetRepeat(); $("#repeat-field").hidden = false;
   $("#delete").hidden = true;
   f.date.value = day || selected; f.endDate.value = f.date.value;
@@ -2014,6 +2014,8 @@ $("#hide-done").onchange = () => { store.set("hideDone", $("#hide-done").checked
 $("#done-last").checked = store.get("doneLast", true);
 $("#span-multi").checked = store.get("spanMulti", false);
 $("#merge-dup").checked = store.get("mergeDup", true);
+$("#default-alarm").checked = store.get("defaultAlarm", true);
+$("#default-alarm").onchange = () => store.set("defaultAlarm", $("#default-alarm").checked);
 $("#dup-color").value = store.get("dupColor", "naver");
 $("#dup-time").value = store.get("dupTime", "naver");
 const syncDupFields = () => { for (const id of ["#dup-color-field", "#dup-time-field"]) $(id).hidden = !$("#merge-dup").checked; };

@@ -526,10 +526,19 @@ def rrule_of(req: "EventReq", start=None) -> str | None:
     return ";".join([f"FREQ={req.repeat}", f"UNTIL={until.astimezone(timezone.utc):%Y%m%dT%H%M%SZ}", interval, *by])
 
 
+def default_alarms() -> list[int]:
+    """알림을 안 정한 새 일정의 기본 알림: 설정 '새 일정에 정시 알림 넣기'가 꺼져 있으면 없음."""
+    try:
+        on = json.loads(SETTINGS.read_text(encoding="utf-8")).get("defaultAlarm", True)
+    except Exception:
+        on = True
+    return [0] if on is not False else []
+
+
 def alarms_of(req: "EventReq") -> list[int]:
     if req.alarms is not None:
         return req.alarms
-    return [req.alarmMin] if req.alarmMin is not None else [0]
+    return [req.alarmMin] if req.alarmMin is not None else default_alarms()
 
 
 def check_attach(atts):
@@ -982,7 +991,7 @@ def ai_event(req: AiReq):
     info = run(lambda: parse(text, datetime.now(KST).date()))
     ev = EventReq(source=req.source, calendarId=req.calendarId, title=info["title"], date=info["date"],
                   endDate=info["endDate"], allDay=info["allDay"], startTime=info["startTime"] or None,
-                  endTime=info["endTime"] or None, location=info["location"], memo=text, alarms=[0])
+                  endTime=info["endTime"] or None, location=info["location"], memo=text, alarms=default_alarms())
     made = create(ev)
     return {"ok": True, "id": made["id"], "parsed": info}
 
