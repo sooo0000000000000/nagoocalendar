@@ -2591,8 +2591,8 @@ const KB = {};
     findQ.focus(); findQ.select(); findRun();
   }
   function findClose() { findBox.hidden = true; findSize(); findClear(); mde?.codemirror.focus(); }
-  // 찾기 칸 높이(위 여백 포함)를 알려 줘서 도구 막대가 그 바로 아래에 붙게 한다
-  function findSize() { findBox.closest(".kb-dlg")?.style.setProperty("--kb-find-h", findBox.hidden ? "0px" : `${findBox.offsetHeight + 6}px`); }
+  // 찾기 칸 높이를 알려 줘서 도구 막대가 그 바로 아래에 붙게 한다
+  function findSize() { findBox.closest(".kb-dlg")?.style.setProperty("--kb-find-h", findBox.hidden ? "0px" : `${findBox.offsetHeight}px`); }
   // 칠 때마다 바로 찾지 않고, 손을 멈추면 찾는다 (긴 메모에서 글자마다 멈추지 않게)
   let findT = 0;
   findQ.addEventListener("input", () => { clearTimeout(findT); findT = setTimeout(() => { findT = 0; findRun(); }, 150); });

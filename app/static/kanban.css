@@ -236,7 +236,7 @@ button.kb-tag:hover { background: color-mix(in oklab, var(--accent) 12%, transpa
 .kb-dlg .editor-toolbar {
   border: 0; border-radius: 10px 10px 0 0; padding: 4px 6px; background: var(--raised); opacity: 1;
   box-shadow: inset 0 0 0 1px var(--line); display: flex; flex-wrap: wrap; align-items: center; gap: 2px;
-  position: sticky; top: calc(-20px + var(--kb-find-h, 0px)); z-index: 5;   /* 긴 내용을 아래로 내려도 도구 막대는 위에. -20px = 창 위 여백(form padding)만큼 올려 창 위끝에 딱 붙인다 */
+  position: sticky; top: calc(-20px + var(--kb-find-h, 0px) - 2px); z-index: 5;   /* 긴 내용을 아래로 내려도 도구 막대는 위에. -20px = 창 위 여백(form padding)만큼 올려 창 위끝에 딱 붙인다 */
 }
 .kb-dlg .editor-toolbar button {
   width: 32px; height: 30px; border: 0 !important; border-radius: 6px; color: var(--text-2); display: grid; place-items: center; margin: 0;
@@ -693,9 +693,9 @@ button.kb-tag:hover { background: color-mix(in oklab, var(--accent) 12%, transpa
 }
 .kb-dlg.page .dlg-head { justify-content: flex-start; gap: 6px; position: sticky; top: 0; z-index: 6; background: var(--card); margin: 0; padding: 14px 0 10px; }
 /* 전체 페이지는 위 여백이 없고 머리줄이 붙어 있으므로: 도구 막대는 머리줄 바로 아래에 (반쯤 잘려 머리줄 뒤로 숨지 않게) */
-.kb-dlg.page .editor-toolbar { top: calc(var(--kb-head-h, 60px) + var(--kb-find-h, 0px)); }
+.kb-dlg.page .editor-toolbar { top: calc(var(--kb-head-h, 60px) + var(--kb-find-h, 0px) - 2px); }
 /* 찾기 칸도 도구 막대처럼 위에 붙인다 (열려 있으면 도구 막대는 그 아래 --kb-find-h 만큼 내려서 붙는다) */
-.kb-dlg .kb-find { position: sticky; top: -20px; z-index: 6; margin: 6px 0 0; }
+.kb-dlg .kb-find { position: sticky; top: -20px; z-index: 6; margin: 0; background: var(--raised); box-shadow: 0 -6px 0 0 var(--card); }  /* 위 여백·도구 막대와의 틈으로 본문이 비치지 않게 (도구 막대는 2px 겹쳐 붙임) */
 .kb-dlg.page .kb-find { top: var(--kb-head-h, 60px); }
 .kb-dlg.page .dlg-head-actions { margin-left: auto; }
 .kb-dlg.page .kb-folder { max-width: 220px; }
