@@ -989,11 +989,16 @@ def ai_event(req: AiReq):
         raise HTTPException(400, "행사 개요를 입력하세요.")
     from .ai_parse import parse
     info = run(lambda: parse(text, datetime.now(KST).date()))
+    memo, cut = text, False
+    if req.source == "naver":   # 네이버 메모 한도(약 1만 자). 넘으면 앞부분만 넣는다 (이모지는 2자로 쳐서 여유 있게)
+        wide = text.encode("utf-16-le")
+        if len(wide) > 9900 * 2:
+            memo, cut = wide[:9900 * 2].decode("utf-16-le", "ignore") + "\n…(이하 생략)", True
     ev = EventReq(source=req.source, calendarId=req.calendarId, title=info["title"], date=info["date"],
                   endDate=info["endDate"], allDay=info["allDay"], startTime=info["startTime"] or None,
-                  endTime=info["endTime"] or None, location=info["location"], memo=text, alarms=default_alarms())
+                  endTime=info["endTime"] or None, location=info["location"], memo=memo, alarms=default_alarms())
     made = create(ev)
-    return {"ok": True, "id": made["id"], "parsed": info}
+    return {"ok": True, "id": made["id"], "parsed": info, "memoCut": cut}
 
 
 # ---------- 할 일 메모 → 자동 제목 (제미나이, 무료 사용량 안에서) ----------

@@ -154,3 +154,12 @@ def test_naver_move_one_occurrence():
     n._exclude("/r.ics", box["raw"], "2026-11-11T23:00:00Z")
     assert [s for s, _ in starts()] == ["11-02 09:00", "11-16 09:00", "11-23 09:00"]
     assert box["raw"].count("BEGIN:VEVENT") == 1
+
+
+def test_rules_title_never_whole_text():
+    """제미나이가 실패해도 여러 줄 안내문 전체가 제목이 되지 않는다 (네이버는 긴 제목을 507 로 거절)."""
+    from datetime import date
+    from app.ai_parse import parse_rules
+    body = "폐기 예정이니 준비해 주세요.\n\n<기록물 폐기 알림>\n○ 일 시 : 2026. 12. 16. (수) 10:00 ~ 16:00\n" + "안내 " * 200
+    assert parse_rules(body, date(2026, 12, 16))["title"] == "기록물 폐기 알림"
+    assert len(parse_rules("12월 20일 회의 " + "가" * 600, date(2026, 12, 16))["title"]) <= 50

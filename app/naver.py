@@ -55,7 +55,7 @@ def fold(line: str) -> str:
 
 
 def ical_escape(t: str) -> str:
-    t = t.replace("\r\n", "\n")
+    t = t.replace("\r\n", "\n").replace("\r", "\n")   # 홀로 남은 CR 이 있으면 네이버가 500 으로 거절한다
     return t.replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,").replace("\n", "\\n")
 
 
@@ -183,6 +183,8 @@ class Naver:
         if if_match:
             h["If-Match"] = if_match
         r = self.s.put(url, data=text.encode("utf-8"), headers=h, timeout=60)
+        if r.status_code == 507:   # 저장 공간이 아니라 글자 수 한도다 (실측: 제목 약 500자, 메모 약 1만 자)
+            raise ValueError("네이버에 저장할 수 없어요. 제목은 500자, 메모는 1만 자를 넘으면 거절됩니다. 내용을 줄여 주세요.")
         r.raise_for_status()
 
     # ---------- 캘린더 목록 ----------

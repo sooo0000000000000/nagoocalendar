@@ -142,7 +142,11 @@ def parse_rules(text: str, today: date) -> dict:
     location = ""
     if len(parts) >= 3:
         location = parts[-1]
-    title = parts[0] if len(parts) >= 2 else t
+    if len(parts) >= 2:
+        title = parts[0]
+    else:   # 여러 줄 안내문: <…> · 【…】 머리글, 없으면 첫 줄 (본문 전체를 제목으로 쓰지 않는다)
+        head = re.search(r"^[ \t]*[<〈《【\[]\s*([^\n>〉》】\]]+?)\s*[>〉》】\]][ \t]*$", text, re.M)
+        title = head.group(1) if head else next(ln for ln in text.splitlines() if ln.strip())[:50]
     title = re.sub(r"^[■□○●◆◇\-\*·•\s]+", "", title)
     title = re.sub(r"^(\s*\([^)]*\)\s*)+", "", title).strip()
     return normalize({"title": title or "새 일정", "date": start.isoformat(), "endDate": end.isoformat(),
@@ -152,6 +156,7 @@ def parse_rules(text: str, today: date) -> dict:
 def normalize(o: dict, today: date) -> dict:
     title = re.sub(r"\s+", " ", str(o.get("title") or "")).strip() or "새 일정"
     title = re.sub(r"\(\s+", "(", re.sub(r"\s+\)", ")", title))
+    title = title[:200]   # 해석에 실패하면 본문 전체가 제목이 되기도 한다. 네이버는 500자를 넘으면 거절
     d = date.fromisoformat(str(o.get("date")))
     try:
         e = date.fromisoformat(str(o.get("endDate") or o.get("date")))

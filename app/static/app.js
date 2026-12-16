@@ -1809,7 +1809,7 @@ af.onsubmit = async (e) => {
     invalidateMonths(); monthCache.delete(rangeOf(view));
     await loadEvents();
     const ev = events.find((x) => x.id === r.id) || events.find((x) => x.title === r.parsed.title && (x.start || "").startsWith(r.parsed.date));
-    toast(r.parsed.via === "gemini" ? "등록했어요. 필요한 부분만 고치세요" : "제미나이 대신 기본 해석기로 읽어 등록했어요. 확인해 주세요");
+    toast(r.memoCut ? "등록했어요. 내용이 길어 메모에는 앞부분만 넣었어요" : r.parsed.via === "gemini" ? "등록했어요. 필요한 부분만 고치세요" : "제미나이 대신 기본 해석기로 읽어 등록했어요. 확인해 주세요");
     if (ev) openEdit(ev);
   } catch (err) {
     $("#ai-err").textContent = err.message;
