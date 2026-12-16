@@ -59,6 +59,21 @@ def ical_escape(t: str) -> str:
     return t.replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,").replace("\n", "\\n")
 
 
+def keep_overrides(cal):
+    """네이버는 '이 날짜만' 고친 회차(RECURRENCE-ID)의 원래 날짜를 원본의 EXDATE 에도 적는다.
+    그대로 펼치면 고친 회차까지 사라지므로, 고친 블록이 있는 날짜는 EXDATE 에서 뺀다
+    (지운 회차는 고친 블록 없이 EXDATE 만 남는다)."""
+    events = list(cal.walk("VEVENT"))
+    moved = [e["RECURRENCE-ID"].dt for e in events if "RECURRENCE-ID" in e]
+    if moved:
+        for e in events:
+            if "RECURRENCE-ID" not in e and "EXDATE" in e:
+                ex = e["EXDATE"]
+                for prop in ex if isinstance(ex, list) else [ex]:
+                    prop.dts = [d for d in prop.dts if d.dt not in moved]
+    return cal
+
+
 def valarm_lines(mins) -> list[str]:
     """알림(시작 몇 분 전 목록) → VALARM 블록들. 0 은 정각."""
     out = []
@@ -306,7 +321,7 @@ class Naver:
         if key not in self._parsed:
             if len(self._parsed) > 5000:
                 self._parsed.clear()
-            self._parsed[key] = Calendar.from_ical(raw)
+            self._parsed[key] = keep_overrides(Calendar.from_ical(raw))
         return self._parsed[key]
 
     def _event_json(self, r, comp, cals, recurring):

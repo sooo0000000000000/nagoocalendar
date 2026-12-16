@@ -93,6 +93,28 @@ def test_recurring_done_this_and_all(tmp_path):
     assert done() == set()
 
 
+def test_naver_moved_occurrence_with_exdate_is_shown():
+    """네이버는 옮긴 회차의 원래 날짜를 EXDATE 에도 적는다: 옮긴 날에는 보이고, 지운 회차는 안 보인다."""
+    from datetime import datetime
+
+    from app.naver import KST, Naver
+    raw = ("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:u2@x\r\n"
+           "DTSTART;TZID=Asia/Seoul:20261021T093000\r\nDTEND;TZID=Asia/Seoul:20261021T103000\r\n"
+           "RRULE:FREQ=MONTHLY;COUNT=4;BYDAY=3WE\r\n"
+           "EXDATE;TZID=Asia/Seoul:20261118T093000\r\nEXDATE;TZID=Asia/Seoul:20261216T093000\r\n"
+           "SUMMARY:월간\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:u2@x\r\n"
+           "RECURRENCE-ID;TZID=Asia/Seoul:20261216T093000\r\n"
+           "DTSTART;TZID=Asia/Seoul:20261224T093000\r\nDTEND;TZID=Asia/Seoul:20261224T103000\r\n"
+           "SUMMARY:월간\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n")
+    n = Naver.__new__(Naver)
+    n._parsed = {}
+    n.calendars = lambda: []
+    n.store = type("S", (), {"q": lambda self, sql, args=(): [] if "naver_done" in sql else
+                             [{"href": "/r.ics", "cal_url": "/cal/", "etag": "e", "raw": raw, "recurring": 1}]})()
+    got = n.events(datetime(2026, 10, 1, tzinfo=KST), datetime(2027, 2, 1, tzinfo=KST))
+    assert sorted(e["start"][:10] for e in got) == ["2026-10-21", "2026-12-24", "2027-01-20"]
+
+
 def test_naver_move_one_occurrence():
     """반복 일정 '이 날짜만' 옮기기: 원본 규칙은 그대로, 그 회차만 RECURRENCE-ID 블록으로. 다시 옮기기 · 지우기도."""
     from datetime import datetime, timezone
