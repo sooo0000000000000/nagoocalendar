@@ -907,3 +907,19 @@ body.kb-resizing { cursor: col-resize; user-select: none; }
 .kb-connect { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; min-height: 240px; text-align: center; }
 .kb-connect-msg { margin: 0; font-size: 16px; color: var(--text); }
 .kb-connect-sub { margin: 0; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; max-width: 520px; }
+
+/* ---------- 토글: 하위 내용이 딸린 글머리는 ▶ (열리면 아래로) ---------- */
+.kb-tg { list-style: none; position: relative; }
+.kb-tg-btn { position: absolute; left: -22px; top: 0; width: 20px; height: 1lh; padding: 0; border: 0; border-radius: 4px; background: none; cursor: pointer; }
+.kb-tg-btn:hover, .lp-toggle:hover { background: color-mix(in oklab, var(--text) 10%, transparent); }
+.kb-tg-btn::before {
+  content: ""; position: absolute; left: 6px; top: 50%; width: 8px; height: 10px; margin-top: -5px;
+  background: var(--text-2); clip-path: polygon(0 0, 100% 50%, 0 100%); transition: transform 150ms var(--ease);
+}
+.kb-tg:not(.closed) > .kb-tg-btn::before { transform: rotate(90deg); }
+.kb-tg.closed > .kb-tg-body { display: none; }
+.kb-tg-body > p:first-child { margin-top: 4px; }
+.lp-bullet.lp-toggle { cursor: pointer; border-radius: 4px; }
+.lp-bullet.lp-toggle::before { left: 4px; width: 8px; height: 10px; margin-top: -5px; border-radius: 0; background: var(--text-2); clip-path: polygon(0 0, 100% 50%, 0 100%); }
+.lp-bullet.lp-toggle.open::before { transform: rotate(90deg); }
+@media (prefers-reduced-motion: reduce) { .kb-tg-btn::before { transition: none; } }

@@ -129,6 +129,86 @@ const LiveMD = (() => {
       }
     }
 
+    // ---------- 토글: 더 들여 쓴 내용이 딸린 글머리 줄 (▶ 누르면 접기 · 펼치기) ----------
+    // 접힘은 화면에서만 숨기는 것이라 메모 글자는 그대로다. folds: 머리 줄(LineHandle) → 숨긴 범위 표시
+    const folds = new Map();
+    const BULLET = /^(\s*)[-*+]\s+(?!\s|\[( |x|X)\])/;
+    const width = (s) => s.match(/^\s*/)[0].replace(/\t/g, "    ").length;
+    // 글머리 줄 i 에 딸린 마지막 줄 (없으면 -1). 인용·콜아웃 안의 목록은 같은 인용 안에서만 본다
+    function foldEnd(i) {
+      const text = cm.getLine(i), q = text.match(QUOTE), body = q ? text.slice(q[0].length) : text;
+      if (!BULLET.test(body)) return -1;
+      const base = width(body);
+      let end = -1;
+      for (let j = i + 1; j < cm.lineCount(); j++) {
+        let t = cm.getLine(j);
+        if (q) { const m = t.match(QUOTE); if (!m) break; t = t.slice(m[0].length); }
+        if (!t.trim()) continue;
+        if (width(t) <= base) break;
+        end = j;
+      }
+      return end;
+    }
+    function unfold(h) {
+      const mk = folds.get(h); if (!mk) return;
+      folds.delete(h); mk.clear(); dirty.add(h);
+    }
+    function fold(h) {
+      const i = cm.getLineNumber(h), end = i == null ? -1 : foldEnd(i);
+      if (end < 0) return;
+      folds.get(h)?.clear();
+      folds.set(h, cm.markText({ line: i, ch: cm.getLine(i).length }, { line: end, ch: cm.getLine(end).length }, { collapsed: true }));
+      dirty.add(h);
+    }
+    function toggleFold(h) { cm.operation(() => (folds.has(h) ? unfold(h) : fold(h))); schedule(); }
+    // 전체: 하나라도 열려 있으면 모두 접고, 모두 접혀 있으면 모두 펼친다
+    function toggleAll(want) {
+      const all = []; let fence = false;
+      for (let i = 0; i < cm.lineCount(); i++) {
+        if (/^\s*```/.test(cm.getLine(i))) { fence = !fence; continue; }
+        if (!fence && foldEnd(i) >= 0) all.push(cm.getLineHandle(i));
+      }
+      const close = want ?? all.some((h) => !folds.has(h));
+      cm.operation(() => { for (const h of all) if (close !== folds.has(h)) (close ? fold : unfold)(h); });
+      schedule();
+      return all.length;
+    }
+    // 숨은 줄이 보이도록 그 줄을 감싼 토글을 연다
+    function reveal(line) {
+      cm.operation(() => {
+        for (const h of [...folds.keys()]) { const i = cm.getLineNumber(h); if (i != null && line > i && line <= foldEnd(i)) unfold(h); }
+      });
+      schedule();
+    }
+    // 접힌 줄 끝에서 Delete · Backspace 하면 안 보이는 내용이 통째로 지워지므로, 지우는 대신 펼친다
+    const same = (a, b) => a.line === b.line && a.ch === b.ch;
+    cm.on("beforeChange", (_, ch) => {
+      if (ch.origin !== "+delete") return;
+      for (const [h, mk] of folds) {
+        const r = mk.find();
+        if (r && same(r.from, ch.from) && same(r.to, ch.to)) { ch.cancel(); setTimeout(() => { if (folds.has(h)) toggleFold(h); }); return; }
+      }
+    });
+    // 접힌 묶음을 건드리면 펼친다. 머리 줄 글자만 고치는 것은 그대로 둔다
+    function foldsChanged(ch) {
+      if ([...ch.text, ...(ch.removed || [])].some((t) => /^\s*```/.test(t))) { for (const h of [...folds.keys()]) unfold(h); return; }   // 코드 블록 경계가 바뀌면 글머리가 코드가 될 수 있다
+      for (const [h, mk] of [...folds]) {
+        const i = cm.getLineNumber(h), r = mk.find();
+        if (i == null || !r) { unfold(h); continue; }
+        const headOnly = ch.from.line === i && ch.to.line === i && ch.text.length === 1;
+        if (!headOnly && ch.to.line >= i && ch.from.line <= r.to.line) unfold(h);
+        else if (foldEnd(i) !== r.to.line) unfold(h);   // 머리 줄이 더는 글머리가 아니거나 들여쓰기가 바뀜
+      }
+    }
+    function toggleMark(h) {
+      const open = !folds.has(h), e = widget("span", "lp-bullet lp-toggle" + (open ? " open" : ""), "•");
+      e.title = (open ? "접기" : "펼치기") + " · 전체는 Ctrl+Alt+T";
+      e.setAttribute("role", "button"); e.setAttribute("aria-expanded", String(open)); e.setAttribute("aria-label", open ? "접기" : "펼치기");
+      e.addEventListener("mousedown", (ev) => { ev.preventDefault(); ev.stopPropagation(); if (ev.button === 0) toggleFold(h); });
+      return e;
+    }
+    const bulletAt = (i, indent) => (foldEnd(i) >= 0 ? toggleMark(cm.getLineHandle(i)) : bullet(indent));
+
     // 글머리 점: 들여쓴 깊이에 따라 ● ○ ■ (탭 = 4칸, 2칸 들여쓰기도 한 단계)
     function bullet(indent) {
       const depth = Math.floor(indent.replace(/\t/g, "    ").length / 2) % 3;
@@ -189,7 +269,7 @@ const LiveMD = (() => {
             const lm = !q && caret && caret.line === i && text.match(/^(\s*)[-*+]\s+(\[( |x|X)\]\s?)?/);
             if (lm && caret.ch > lm[0].length) {
               if (lm[2]) replace(i, lm[1].length, lm[0].length, taskBox(i, lm[3].trim() !== ""));
-              else replace(i, lm[1].length, lm[0].length, bullet(lm[1]));
+              else replace(i, lm[1].length, lm[0].length, bulletAt(i, lm[1]));
             }
             continue;
           }
@@ -217,7 +297,7 @@ const LiveMD = (() => {
             inline(i, text);
             continue;
           }
-          if ((m = body.match(/^(\s*)([-*+])\s+/))) { replace(i, p + m[1].length, p + m[0].length, bullet(m[1])); addCls(i, "lp-li"); inline(i, text); continue; }
+          if ((m = body.match(/^(\s*)([-*+])\s+/))) { replace(i, p + m[1].length, p + m[0].length, bulletAt(i, m[1])); addCls(i, "lp-li"); inline(i, text); continue; }
           if (!q && /^\s*(-{3,}|\*{3,}|_{3,})\s*$/.test(text)) { replace(i, 0, text.length, widget("span", "lp-hr")); continue; }
           inline(i, text);
         }
@@ -237,10 +317,12 @@ const LiveMD = (() => {
     cm.on("focus", activeMoved);
     cm.on("blur", activeMoved);
     cm.on("change", (_, ch) => {
+      if (folds.size) foldsChanged(ch);
       const added = ch.text.length, from = ch.from.line, to = from + added - 1;
       // 코드 블록 경계가 생기거나 없어지면 아래가 모두 바뀐다. 통째로 바뀌면(불러오기) 전부
       if (dirtyAll || added > 200 || [...ch.text, ...(ch.removed || [])].some((t) => /^\s*```/.test(t))) { dirtyAll = true; schedule(); return; }
       let a = Math.max(0, from - 1), b = Math.min(cm.lineCount() - 1, to + 1);
+      while (a > 0 && !cm.getLine(a).replace(/^[\s>]+/, "")) a--;   // 빈 줄 위의 글머리도 (딸린 내용이 생기거나 없어지면 점 ↔ ▶)
       // 인용·콜아웃 덩어리는 머리 줄이 색을 정하고 끝 줄이 모양을 정하므로 덩어리 전체를
       while (a > 0 && QUOTE.test(cm.getLine(a))) a--;
       while (b < cm.lineCount() - 1 && QUOTE.test(cm.getLine(b))) b++;
@@ -248,7 +330,7 @@ const LiveMD = (() => {
       schedule();
     });
     schedule();
-    return { refresh: () => { dirtyAll = true; schedule(); } };
+    return { refresh: () => { dirtyAll = true; schedule(); }, toggleAll: () => toggleAll(), foldAll: () => toggleAll(true), reveal };
   }
 
   // [[ 페이지 링크 넣기: 제목 검색 목록

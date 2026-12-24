@@ -1739,6 +1739,7 @@ const KB = {};
     host.append(wrap);
     tocApply();
   }
+  let noteShown = { id: null, md: null };   // 지금 보고 있는 폴더 페이지와 그 본문
   async function fillNote(box, note) {
     let full = noteCache.get(note.id);
     if (!full || full.mtime !== note.mtime) {
@@ -1747,6 +1748,8 @@ const KB = {};
       catch (err) { box.innerHTML = ""; box.append(el("p", "err", err.message)); return; }
       if (!box.isConnected) return;
     }
+    // 같은 페이지를 다시 그릴 때(체크 · 새로고침)는 펼쳐 둔 토글을 그대로 둔다. 다른 페이지로 갔다 오면 모두 접힘
+    const keep = noteShown.id === note.id && noteShown.md ? tgOpened(noteShown.md) : new Set();
     box.innerHTML = "";
     const props = Object.entries(full.props).filter(([k, v]) => !SYS_KEYS.includes(k) && !empty(v));
     if (props.length) {
@@ -1763,8 +1766,10 @@ const KB = {};
     }
     const md = el("div", "kb-memo-md kb-body-view");
     md.innerHTML = full.body.trim() ? mdToHtml(full.body, full.folder) : '<p class="kb-muted">비어 있어요. 편집을 눌러 써 보세요</p>';
+    tgRestore(md, keep);
+    noteShown = { id: note.id, md };
     md.title = "두 번 누르면 편집";
-    md.ondblclick = (e) => { if (!e.target.closest("a, input, .kb-wiki, .kb-file")) openCard(note.id); };
+    md.ondblclick = (e) => { if (!e.target.closest("a, input, button, .kb-wiki, .kb-file")) openCard(note.id); };
     md.onclick = (e) => {
       const fl = e.target.closest(".kb-file");
       if (fl) { e.preventDefault(); openFile(fileOf(fl), full.folder, e.shiftKey); return; }
@@ -1863,6 +1868,7 @@ const KB = {};
     const r = vf.hits[vf.i];
     // 접힌 콜아웃(<details>) 안이면 펼친다
     for (let d = r.startContainer.parentElement?.closest("details"); d; d = d.parentElement?.closest("details")) d.open = true;
+    tgReveal(r.startContainer.parentElement);
     if (canHL) CSS.highlights.set("kb-find-cur", new Highlight(r));
     r.startContainer.parentElement?.scrollIntoView({ block: "center" });
     vf.n.textContent = `${vf.i + 1} / ${vf.hits.length}`;
@@ -2299,6 +2305,7 @@ const KB = {};
     if (!out.length) cm.replaceRange("", { line: blk.a, ch: 0 }, { line: blk.a + 1, ch: 0 });
     cm.setCursor({ line: blk.a, ch: 0 }); cm.focus();
   }
+  let live = null;   // 편집기의 실시간 미리보기 (토글 접기 · 펼치기)
   function editor() {
     if (mde || typeof EasyMDE === "undefined") return mde;
     const toggleTask = (ed) => {
@@ -2341,7 +2348,7 @@ const KB = {};
     // 실시간 미리보기: 커서 줄만 기호, 나머지는 그려서 보여 준다
     mde.codemirror.addKeyMap({ "Shift-Ctrl-H": () => toggleMark(mde) });
     mde.codemirror.on("changes", () => tocSoon());   // 목차는 손을 멈추면 다시
-    LiveMD.attach(mde.codemirror, { onLink: (t) => openByTitle(t), imgSrc: (n) => imgUrl(n, cur?.folder), onFile: (f, reveal) => openFile(f, cur?.folder, reveal) });
+    live = LiveMD.attach(mde.codemirror, { onLink: (t) => openByTitle(t), imgSrc: (n) => imgUrl(n, cur?.folder), onFile: (f, reveal) => openFile(f, cur?.folder, reveal) });
     // 이미지 붙여넣기 · 끌어 놓기 → 옵시디언 첨부 위치에 저장하고 ![[이름]] 넣기
     const imgFiles = (dt) => [...(dt?.files || [])].filter((f) => f.type.startsWith("image/"));
     mde.codemirror.on("paste", (cm, e) => { const fs = imgFiles(e.clipboardData); if (fs.length) { e.preventDefault(); insertImages(fs, true); } });
@@ -2360,14 +2367,15 @@ const KB = {};
       const box = e.target.closest(".editor-preview input[type=checkbox]");
       if (!box) return;
       const n = Number(box.dataset.line); if (Number.isNaN(n)) return;
-      const lines = mde.value().split("\n");
-      lines[n] = lines[n].replace(/\[( |x|X)\]/, box.checked ? "[x]" : "[ ]");
-      mde.value(lines.join("\n"));
+      const cm = mde.codemirror, old = cm.getLine(n), opened = tgOpened(box.closest(".editor-preview"));
+      cm.replaceRange(old.replace(/\[( |x|X)\]/, box.checked ? "[x]" : "[ ]"), { line: n, ch: 0 }, { line: n, ch: old.length });   // 그 줄만 바꿔야 편집기의 다른 토글이 그대로다
       if (!mde.isPreviewActive()) return;
       EasyMDE.togglePreview(mde); EasyMDE.togglePreview(mde);
+      tgRestore(previewRoot(), opened);
     });
     return mde;
   }
+  const previewRoot = () => mde?.codemirror.getWrapperElement().querySelector(".editor-preview");
   const bodyValue = () => (mde ? mde.value() : kf.body.value);
   // 이미지 주소: 서버가 보관함에서 찾아 준다 (메모가 있는 폴더 기준)
   const imgUrl = (name, folder) => `/api/kanban/image?board=${encodeURIComponent(boardId || "")}&folder=${encodeURIComponent(folder ?? "@vault")}&name=${encodeURIComponent(name)}`;
@@ -2428,6 +2436,7 @@ const KB = {};
     if (ed) {
       if (ed.isPreviewActive()) EasyMDE.togglePreview(ed);
       ed.value(v); ed.codemirror.clearHistory();
+      live?.foldAll();   // 메모를 열면 토글은 모두 접힌 채로
       setTimeout(() => { ed.codemirror.refresh(); }, 0);
     } else kf.body.value = v;
   }
@@ -2450,10 +2459,45 @@ const KB = {};
       .replace(/(^|\s)(https?:\/\/[^\s<]+)/g, '$1<a href="$2" target="_blank" rel="noopener">$2</a>')
       .replace(/(^|\s)#([0-9A-Za-z가-힣_\-/]*[A-Za-z가-힣_\-/][0-9A-Za-z가-힣_\-/]*)/g, '$1<span class="kb-tag">#$2</span>');
   }
+  // ---------- 토글: 하위 내용이 딸린 글머리 (노션처럼 ▶ 로 접고 펼치기, 처음엔 모두 접힘) ----------
+  let tgSeen = new Map();   // 같은 글의 글머리가 여럿이면 몇 번째인지로 구별
+  function tgKey(text) { const n = (tgSeen.get(text) || 0) + 1; tgSeen.set(text, n); return `${n}:${text}`; }
+  function tgSet(li, open) {
+    li.classList.toggle("closed", !open);
+    const b = li.querySelector(":scope > .kb-tg-btn");
+    b.setAttribute("aria-expanded", String(open)); b.setAttribute("aria-label", open ? "접기" : "펼치기");
+  }
+  // 접힌 토글 안에 있으면 (머리 글 말고) 바깥까지 펼친다
+  function tgReveal(node) { for (let b = node?.closest(".kb-tg-body"); b; b = b.parentElement.closest(".kb-tg-body")) tgSet(b.parentElement, true); }
+  const tgOpened = (root) => new Set([...(root?.querySelectorAll(".kb-tg:not(.closed)") || [])].map((li) => li.dataset.tg));
+  function tgRestore(root, opened) { if (opened.size) for (const li of root?.querySelectorAll(".kb-tg") || []) if (opened.has(li.dataset.tg)) tgSet(li, true); }
+  // 하나라도 열려 있으면 모두 접고, 모두 접혀 있으면 모두 펼친다
+  function tgAll(root) {
+    const all = [...root.querySelectorAll(".kb-tg")], open = !all.some((li) => !li.classList.contains("closed"));
+    for (const li of all) tgSet(li, open);
+    return all.length;
+  }
+  document.addEventListener("click", (e) => {
+    const b = e.target.closest?.(".kb-tg-btn"); if (!b) return;
+    e.preventDefault(); const li = b.parentElement; tgSet(li, li.classList.contains("closed"));
+  });
+  // Ctrl+Alt+T: 전체 접기 · 펼치기 (메모 보기 · 카드 편집 창 · 미리보기). 한글 입력 중에도 되게 글쇠 자리(code)로 본다
+  document.addEventListener("keydown", (e) => {
+    if (!(e.ctrlKey || e.metaKey) || !e.altKey || e.shiftKey || e.code !== "KeyT" || document.body.dataset.view !== "kanban") return;
+    const dlgs = [...document.querySelectorAll("dialog[open]")], card = $("#kb-dlg");
+    if (dlgs.some((d) => d !== card)) return;
+    const root = dlgs.length ? null : viewRoot();
+    if (!dlgs.length && !root) return;
+    e.preventDefault(); e.stopPropagation();
+    if (e.repeat) return;
+    const n = root ? tgAll(root) : mde?.isPreviewActive() ? tgAll(previewRoot()) : live?.toggleAll();
+    if (!n) toast("접을 수 있는 글머리가 없어요");
+  }, true);
   // 마크다운 → HTML. 옵시디언·노션에서 내보낸 메모처럼 목록 안에 들여 쓴 인용·콜아웃·표·그림도 그린다.
   // 줄마다 원래 줄 번호(n)를 들고 다녀서, 어디에 있든 체크리스트를 누르면 그 줄이 바뀐다.
   function mdToHtml(md, folder) {
     mdFolder = folder === undefined ? (cur?.folder ?? null) : folder;
+    tgSeen = new Map();
     return mdBlocks(md.replace(/\r/g, "").split("\n").map((s, n) => ({ s: s.replace(/\t/g, "    "), n })));
   }
   const indentOf = (s) => s.length - s.trimStart().length;
@@ -2510,6 +2554,8 @@ const KB = {};
       if (tk) {
         const on = tk[1].trim() !== "";
         h += `<li class="kb-task${on ? " done" : ""}"><label><input type="checkbox" class="box" data-line="${head.n}" ${on ? "checked" : ""}><span>${inline(tk[2])}</span></label>${sub}</li>`;
+      } else if (sub && !ol) {
+        h += `<li class="kb-tg closed" data-tg="${esc(tgKey(m[3]))}"><button type="button" class="kb-tg-btn" aria-expanded="false" aria-label="펼치기" title="접기 · 펼치기 (전체는 Ctrl+Alt+T)"></button>${inline(m[3])}<div class="kb-tg-body">${sub}</div></li>`;
       } else h += `<li>${inline(m[3])}${sub}</li>`;
     }
     return { html: h + `</${tag}>`, i };
@@ -2563,6 +2609,7 @@ const KB = {};
       if (fd.cur) { fd.cur.clear(); fd.cur = null; }
       fd.i = (fd.i + step + fd.hits.length) % fd.hits.length;
       const [f, t] = fd.hits[fd.i];
+      live?.reveal(f.line);
       fd.cur = cm.markText(f, t, { className: "cm-find-cur" });
       cm.scrollIntoView({ from: f, to: t }, 80);
     });
@@ -2731,7 +2778,7 @@ const KB = {};
     // 본문 그리기가 # → h3 … #### → h6 로 낮춰 그리므로 (페이지 제목이 h1)
     for (const h of md.querySelectorAll("h3, h4, h5, h6")) {
       const b = el("button", `kb-toc-i lv${Number(h.tagName[1]) - 2}`, h.textContent.trim() || "(제목 없음)"); b.type = "button"; b.title = b.textContent;
-      b.onclick = () => { h.scrollIntoView({ block: "start" }); };
+      b.onclick = () => { tgReveal(h); h.scrollIntoView({ block: "start" }); };
       list.append(b); vt.heads.push({ h, b });
     }
     aside.hidden = !vt.heads.length;
@@ -2745,7 +2792,7 @@ const KB = {};
     if (!vt.heads.length || !vt.heads[0].h.isConnected) return;
     const lim = $("#kb-board").getBoundingClientRect().top + 24;
     let on = vt.heads[0];
-    for (const it of vt.heads) { if (it.h.getBoundingClientRect().top <= lim) on = it; else break; }
+    for (const it of vt.heads) { if (!it.h.getClientRects().length) continue; if (it.h.getBoundingClientRect().top <= lim) on = it; else break; }
     for (const it of vt.heads) it.b.classList.toggle("on", it === on);
   }
   $("#kb-board").addEventListener("scroll", () => { if (vt.heads.length && !vt.raf) vt.raf = requestAnimationFrame(vtocActive); }, { passive: true });
